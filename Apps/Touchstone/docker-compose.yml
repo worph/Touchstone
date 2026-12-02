@@ -175,17 +175,10 @@ services:
     hostname: touchstone
     restart: unless-stopped
     user: "0:0"
+    # Routed by x-compose-app.routes, not by labels of its own: that is what gives the gate
+    # APP_URLS, and so its OIDC client.
     expose:
       - 80
-    labels:
-      caddy_0: touchstone-${APP_DOMAIN}
-      caddy_0.import: gateway_tls
-      caddy_0.reverse_proxy: "{{upstreams 80}}"
-      caddy_1: touchstone-${APP_PUBLIC_IP_DASH}.nip.io
-      caddy_1.import: gateway_tls
-      caddy_1.reverse_proxy: "{{upstreams 80}}"
-      caddy_2: touchstone-${APP_PUBLIC_IP_DASH}.sslip.io
-      caddy_2.reverse_proxy: "{{upstreams 80}}"
     environment:
       TZ: $TZ
       BACKEND_HOST: "touchstone-backend"
@@ -298,8 +291,11 @@ x-compose-app:
     - path: /DATA/AppData/touchstone
       user: $PUID
       group: $PGID
-  webui-host: touchstone-${domain}
-  webui-path: "/"
+  # How the app is reached, stated without a domain or a proxy: the box's routing setting
+  # decides. The first route is the web UI (APP_URL / APP_URLS, which the gate's OIDC client
+  # is registered on).
+  routes:
+    - { service: touchstone, name: touchstone, upstream-port: 80 }
 
 x-casaos:
   main: touchstone
