@@ -587,7 +587,7 @@ export class Workshop {
    */
   async slot(): Promise<{ id: string; label: string; class: 'operator' | 'idle'; asked_at: string } | undefined> {
     if (this.unconfigured() || !this.opts.runner.enabled || this.live) return undefined;
-    await this.reconcile().catch(() => undefined);
+    await this.reconcile().catch((err) => console.error('workshop reconcile failed', err));
     const now = this.now().getTime();
     const waiting = this.opts.store
       .list()

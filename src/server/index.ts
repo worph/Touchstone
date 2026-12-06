@@ -99,8 +99,14 @@ const configFile = new ConfigFile({
 
 // The workshop's standing authoring instructions and the wishlist's example, on the same
 // never-overwrite terms: `ensureKbFiles` is a plain "copy *.md that is not there yet".
-await ensureKbFiles(cfg.workshopDir, WORKSHOP_SEED_DIR).catch(() => undefined);
-await ensureKbFiles(cfg.wishlistDir, WISHLIST_SEED_DIR).catch(() => undefined);
+// It never throws: whatever it could not copy comes back as `failed`, and is said here.
+for (const [dir, seedDir] of [
+  [cfg.workshopDir, WORKSHOP_SEED_DIR],
+  [cfg.wishlistDir, WISHLIST_SEED_DIR],
+] as const) {
+  const seed = await ensureKbFiles(dir, seedDir);
+  if (seed.failed) app.log.warn({ dir, error: seed.failed }, 'could not seed standing files; running without them');
+}
 
 // Reports moved under a store folder when the store became a configured value:
 // `reports/<Subject>/` → `reports/<origin>/<Subject>/`. This runs before the index, or the
