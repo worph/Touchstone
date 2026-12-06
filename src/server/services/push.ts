@@ -16,6 +16,12 @@ import webpush, { type PushSubscription, type WebPushError } from 'web-push';
 import { readJson, writeJsonAtomic } from '../store/state.js';
 import type { EventLog } from './events.js';
 
+/**
+ * Socket timeout per device. Without it web-push sets none, and a push service that accepts
+ * the connection but never answers would keep `notifyAll` pending for ever.
+ */
+const SEND_TIMEOUT_MS = 10_000;
+
 export interface VapidKeys {
   publicKey: string;
   privateKey: string;
@@ -165,7 +171,9 @@ export class PushService {
     await Promise.all(
       this.subs.map(async (sub) => {
         try {
-          await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payload);
+          await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payload, {
+            timeout: SEND_TIMEOUT_MS,
+          });
           sent++;
         } catch (err) {
           const status = (err as WebPushError).statusCode;

@@ -16,6 +16,12 @@ export interface McpOptions {
   timeout?: number;
 }
 
+/**
+ * Slack over the timeout Beacon is asked to honour, so Beacon's own downstream timeout is
+ * what normally fires and this local bound only catches a Beacon that stopped answering.
+ */
+const LOCAL_SLACK_MS = 5000;
+
 let nextId = 0;
 
 export class McpError extends Error {}
@@ -44,6 +50,7 @@ export async function callTool(
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
     body: JSON.stringify(body),
     redirect: 'follow',
+    signal: AbortSignal.timeout((opts.timeout ?? 20) * 1000 + LOCAL_SLACK_MS),
   });
   if (!res.ok) throw new McpError(`${url} → HTTP ${res.status}`);
 
