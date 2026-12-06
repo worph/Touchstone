@@ -24,7 +24,3 @@ export function renderCatalogue(tools: ChatTool[] = CHAT_TOOLS): string {
     )
     .join('\n\n');
 }
-
-export function catalogueNames(tools: ChatTool[] = CHAT_TOOLS): string[] {
-  return tools.map((t) => t.name);
-}

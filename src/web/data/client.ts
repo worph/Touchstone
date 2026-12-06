@@ -591,10 +591,6 @@ export function subscribePush(sub: unknown): Promise<PushStatus> {
   return post<PushStatus>('/push/subscribe', sub);
 }
 
-export function unsubscribePush(endpoint: string): Promise<PushStatus> {
-  return post<PushStatus>('/push/unsubscribe', { endpoint });
-}
-
 // ── the administrator chat ───────────────────────────────────────────────────────────────
 
 export function getChat(): Promise<ChatState> {

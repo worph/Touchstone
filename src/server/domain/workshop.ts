@@ -21,7 +21,6 @@ import type {
   TaskMemory,
   Wish,
 } from '../../shared/workshop.js';
-import { subjectName, type SubjectKey } from '../../shared/subject.js';
 import { assertOwnRef } from '../services/github.js';
 import { isAppDirName } from '../store/trials.js';
 
@@ -435,9 +434,4 @@ export function candidates(input: CandidateInput): CandidateRow[] {
       b.rank - a.rank ||
       a.label.localeCompare(b.label),
   );
-}
-
-/** The bare app name of a subject key — re-exported so callers need one import. */
-export function appOf(key: SubjectKey): string {
-  return subjectName(key);
 }

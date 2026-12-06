@@ -58,11 +58,6 @@ export function refreshRunStatus(): Promise<void> {
   return poll();
 }
 
-/** The last status seen, for a caller that needs it outside a render. */
-export function runStatusSnapshot(): RunStatus | null {
-  return current;
-}
-
 export function useRunStatus(): RunStatus | null {
   const [status, setStatus] = useState<RunStatus | null>(current);
 

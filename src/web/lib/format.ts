@@ -73,13 +73,6 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${num(n)} ${n === 1 ? one : many}`;
 }
 
-/** `2026-08-05T09-14-22Z-static.md` → `2026-08-05 09:14 · static` */
-export function fileLabel(file: string): string {
-  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z-(\w+)\.md$/.exec(file);
-  if (!m) return file;
-  return `${m[1]} ${m[2]}:${m[3]} · ${m[5]}`;
-}
-
 /**
  * A section id as a person reads it — `currency` → `Currency`,
  * `functional@foss` → `Functional · foss`.

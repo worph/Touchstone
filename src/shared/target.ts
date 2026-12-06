@@ -51,9 +51,3 @@ export function rubricOf(sectionId: string): string {
   const at = sectionId.indexOf(SEP);
   return at === -1 ? sectionId : sectionId.slice(0, at);
 }
-
-/** The target half, or the default when the id carries none. */
-export function targetOf(sectionId: string): string {
-  const at = sectionId.indexOf(SEP);
-  return at === -1 ? DEFAULT_TARGET : sectionId.slice(at + SEP.length);
-}

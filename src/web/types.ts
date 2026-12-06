@@ -58,15 +58,6 @@ export interface DisplayState {
  */
 export type LegFilter = 'any' | Section;
 
-/** Overview filter state, mirrored into the URL. */
-export interface OverviewFilters {
-  q: string;
-  show: ShowFilter;
-  leg: LegFilter;
-  sort: SortKey;
-  dir: 'asc' | 'desc';
-}
-
 export type ShowFilter =
   | 'all'
   | 'failing'
