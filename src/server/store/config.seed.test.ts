@@ -29,6 +29,7 @@ const ENV = [
   'TOUCHSTONE_BOARD_URL',
   'TOUCHSTONE_PUBLIC_BASE_URL',
   'TOUCHSTONE_GITHUB_TOKEN',
+  'TOUCHSTONE_ADMIN_MCP_READ_ONLY',
 ];
 
 beforeEach(async () => {
@@ -142,6 +143,37 @@ describe('the blocks upload trials added', () => {
     // A sibling of trials/, never inside it — a trial's own directory is scanned as reports.
     expect(cfg.uploadsRoot).toBe(path.join(dir, 'uploads'));
     expect(cfg.uploadsRoot.startsWith(cfg.trialsRoot)).toBe(false);
+  });
+});
+
+/**
+ * `TOUCHSTONE_ADMIN_MCP_READ_ONLY` is a floor, not a default.
+ *
+ * The seeded file carries `read_only: ${...}`, which is a literal `false` when it was seeded
+ * without the variable. Merged over the defaults, that literal reopened run_assay, the trial
+ * tools, set_control and edit_protocol on an endpoint the environment had closed.
+ */
+describe('the admin MCP read-only floor', () => {
+  it('is not lowered by a file seeded before the variable was set', async () => {
+    delete process.env.TOUCHSTONE_ADMIN_MCP_READ_ONLY;
+    await ensureConfigFile(dir);
+    const raw = await fs.readFile(path.join(dir, 'config.yaml'), 'utf8');
+    expect(raw).toMatch(/read_only: false/);
+
+    process.env.TOUCHSTONE_ADMIN_MCP_READ_ONLY = 'on';
+    expect((await loadConfig(dir)).admin_mcp.read_only).toBe(true);
+  });
+
+  it('is not lowered by a hand-written read_only: false either', async () => {
+    await fs.writeFile(path.join(dir, 'config.yaml'), 'admin_mcp:\n  read_only: false\n', 'utf8');
+    process.env.TOUCHSTONE_ADMIN_MCP_READ_ONLY = 'on';
+    expect((await loadConfig(dir)).admin_mcp.read_only).toBe(true);
+  });
+
+  it('only works one way: with the variable unset, the file can still close the tools', async () => {
+    delete process.env.TOUCHSTONE_ADMIN_MCP_READ_ONLY;
+    await fs.writeFile(path.join(dir, 'config.yaml'), 'admin_mcp:\n  read_only: true\n', 'utf8');
+    expect((await loadConfig(dir)).admin_mcp.read_only).toBe(true);
   });
 });
 
