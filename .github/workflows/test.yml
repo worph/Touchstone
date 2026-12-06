@@ -1,0 +1,47 @@
+name: Test
+
+# The gate for changes before they reach main. docker-publish.yml runs the same suite, but only
+# after a push to main, so a branch (a person's, or a lamplighter/<check>/... branch that
+# Lamplighter pushes to wait for this repository's CI before it lands a fix) was never checked.
+# This runs on every branch push and on pull requests; it builds no image and needs no secrets.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: yarn
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --non-interactive
+
+      - name: Typecheck
+        run: yarn typecheck
+
+      # The server build (`yarn build:api`) compiles with its own tsconfig; check it here too, so
+      # a change that only breaks the server build fails before main instead of in the image.
+      - name: Typecheck server build
+        run: yarn tsc --noEmit -p tsconfig.server.json
+
+      - name: Test
+        run: yarn test
