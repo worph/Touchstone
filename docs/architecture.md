@@ -920,9 +920,10 @@ Copied from Newsdesk's compose, which is a solved problem. Four services:
 
 `name` == `container_name` == `hostname` == **`touchstone`** — all three are load-bearing, since
 AppShield builds its redirect URIs from `os.hostname()` and the auth-registrar attests the app name
-via the container's PTR record. `user: 1000:1000`, on `pcs` so Beacon is reachable by service name,
-a **trusted-gate** env naming the sidecar so users are not asked for a second login, and a
-`pre-install-cmd` creating and chowning one data dir — so a backup of one path is the whole system.
+via the container's PTR record. `user: $PUID:$PGID`, on `pcs` so Beacon is reachable by service name,
+a **trusted-gate** env naming the sidecar so users are not asked for a second login, and an
+`x-compose-app.folders` entry creating and chowning one data dir — so a backup of one path is the
+whole system.
 
 Shipped as an AppStore app, so Touchstone assays the store it lives in.
 

@@ -63,9 +63,9 @@ COPY --from=build /app/dist         ./dist
 # rubric and the knowledge base are deliberately absent — see note 2 at the top.
 COPY seed/ ./seed/
 
-# `pcs` runs apps as 1000:1000 and the compose sets `user: 1000:1000`; node:22 already has a
+# `pcs` runs apps as 1000:1000 and the compose sets `user: $PUID:$PGID`; node:22 already has a
 # `node` user at that id. The mountpoint is created and chowned here so a first boot against an
-# empty volume can write, and again by the compose's pre-install-cmd on the host side.
+# empty volume can write, and again by the compose's `x-compose-app.folders` entry on the host side.
 RUN mkdir -p /DATA && chown -R node:node /DATA /app
 USER node
 

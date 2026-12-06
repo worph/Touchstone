@@ -144,7 +144,7 @@ yarn start          # node dist/server/index.js  (serves API + SPA on one port)
 yarn typecheck      # tsc --noEmit over src, test, vite.config.ts
 yarn test           # vitest run
 yarn test src/server/scheduler/policy.test.ts        # one file
-yarn test -t 'reclaims a stale lease'                # one test by name
+yarn test -t 'reclaims one older than lease_min'     # one test by name
 ```
 
 Tests live next to the code (`src/**/*.test.ts`) and in `test/` for archive-level tests over the
