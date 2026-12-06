@@ -510,6 +510,9 @@ export async function loadConfig(dataDir?: string): Promise<TouchstoneConfig> {
   const parsed = YAML.parse(raw) as unknown;
   if (!isPlainObject(parsed)) return base;
   const cfg = merge(base, parsed);
+  // An env-set read-only is a floor config.yaml cannot lower: a file seeded on an earlier boot
+  // holds a literal read_only: false, and that must not reopen the tools that write.
+  if (base.admin_mcp.read_only) cfg.admin_mcp.read_only = true;
   // Paths in config.yaml may be relative to the data dir.
   cfg.reportsRoot = path.resolve(dir, cfg.reportsRoot);
   cfg.trialsRoot = path.resolve(dir, cfg.trialsRoot);
@@ -696,9 +699,10 @@ bench:
 
 # ── the operator tools, over MCP ────────────────────────────────────────────────────────
 # Touchstone's own administration — the same tools the chat on the front page uses — served
-# at /api/v1/mcp/admin so an agent can ask them. Seven tools: six read what is written down
-# (the archive, a fix brief, the log, the backlog, the schedule), and run_assay starts an
-# audit. None of them can write a verdict; that is invariant 6 and it does not move.
+# at /api/v1/mcp/admin so an agent can ask them. Some read what is written down (the archive,
+# a fix brief, the log, the backlog, the schedule); others write: run_assay, the trial tools,
+# set_control, edit_protocol. None of them can write a verdict; that is invariant 6 and it
+# does not move.
 #
 # Off by default, and off is the point. This is meant to be announced to a Beacon aggregator,
 # and Beacon trusts every announcement and authenticates nobody — so anything that can reach
@@ -710,8 +714,9 @@ admin_mcp:
   # A bearer, checked on every call when set. A beaconify sidecar can inject it
   # (BEACONIFY_AUTH) so the caller never holds it.
   token: "${cfg.admin_mcp.token}"
-  # Serve only the tools that report. Drops run_assay — and refuses it if asked for anyway,
-  # since a hidden tool is not an absent one.
+  # Serve only the tools that report. Drops every tool that writes (run_assay, the trial tools,
+  # set_control, edit_protocol) and refuses them if asked for anyway, since a hidden tool is
+  # not an absent one. TOUCHSTONE_ADMIN_MCP_READ_ONLY=on is a floor: false here cannot lower it.
   read_only: ${cfg.admin_mcp.read_only}
 
 # ── trials ──────────────────────────────────────────────────────────────────────────────
