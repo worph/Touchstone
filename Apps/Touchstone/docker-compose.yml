@@ -41,22 +41,28 @@ services:
       TOUCHSTONE_CALLBACK_URL: "http://touchstone-backend:8080/api/v1/mcp"
 
       # Touchstone's own administration, served as MCP at /api/v1/mcp/admin and announced to
-      # this box's Beacon by the `touchstone-mcp` sidecar below — the same seven tools the
-      # chat on the front page uses. Six read what is written down (the archive, a fix brief,
-      # the log, the backlog, the schedule); `run_assay` starts one audit and returns.
+      # this box's Beacon by the `touchstone-mcp` sidecar below — the same tools the chat on
+      # the front page uses.
       #
       # It ships ON here because the sidecar is in this file: a beaconify container in front
       # of a disabled route would announce a server with no tools, which is worse than not
-      # announcing one. Two things bound what that is worth to an attacker who is already on
-      # this box's `pcs` network — no tool can write a verdict or name a repo and ref
-      # (that is invariant 6, and it is enforced in the tool registry, not here), and
-      # `run_assay` refuses while `runner.enabled` is false, which is the shipped default.
+      # announcing one. It ships READ-ONLY because nothing here authenticates the caller:
+      # Beacon's aggregator has no identity model, and anything on `pcs` reaches the backend
+      # directly. Writable, the same surface also serves `set_control` — which can switch
+      # `runner.enabled` and `scheduler.armed` on, and writes that into config.yaml —
+      # `edit_protocol`, which rewrites the rubric, and the trial tools. So `runner.enabled`
+      # shipping off bounds nothing on its own. Read-only drops every tool marked `writes` from
+      # tools/list and refuses it if asked for anyway. What is left reads what is written down
+      # (the board, the archive, a fix brief, the log, the backlog, the schedule), and no tool
+      # can write a verdict (invariant 6).
       #
-      # To narrow it to answers-only, set TOUCHSTONE_ADMIN_MCP_READ_ONLY: "on" — `run_assay`
-      # then disappears from tools/list and is refused if asked for anyway. To close it
-      # entirely, set TOUCHSTONE_ADMIN_MCP: "off" and delete the sidecar; the route is then
-      # not registered at all.
+      # To let an agent act through this surface, set a bearer first (admin_mcp.token in
+      # config.yaml, or TOUCHSTONE_ADMIN_MCP_TOKEN), then set TOUCHSTONE_ADMIN_MCP_READ_ONLY to
+      # "off". A token the sidecar injects (BEACONIFY_AUTH) authenticates the sidecar, not
+      # whoever calls Beacon. To close the surface entirely, set TOUCHSTONE_ADMIN_MCP: "off"
+      # and delete the sidecar; the route is then not registered at all.
       TOUCHSTONE_ADMIN_MCP: "on"
+      TOUCHSTONE_ADMIN_MCP_READ_ONLY: "on"
 
       # Touchstone's OWN browser, never the box-wide `browsermcp`: that one is busy with other
       # work, and an audit whose tab was stolen mid-install records the theft against the app
@@ -147,7 +153,7 @@ services:
     environment:
       TZ: $TZ
       BEACONIFY_NAME: touchstone
-      BEACONIFY_DESCRIPTION: "Touchstone conformance audits — every app's verdict, the evidence behind it, a fix brief, the audit log and the backlog; and starting an audit"
+      BEACONIFY_DESCRIPTION: "Touchstone conformance audits — every app's verdict, the evidence behind it, a fix brief, the audit log and the backlog"
       # The admin surface, not /api/v1/mcp — that one is the audit agent's run ledger, scoped
       # to a token that dies with its run, and it has nothing to say to an aggregator.
       BEACONIFY_UPSTREAM_URL: http://touchstone-backend:8080/api/v1/mcp/admin
