@@ -110,7 +110,7 @@ the other.
 
 ## Status
 
-**Phase 0 built. Phases 1 and 2 designed.** Nothing has been retired yet.
+**Phases 0, 1 and 2 built.** Touchstone runs the loop and the audit now.
 
 | Phase | Deliverable | Retires |
 | --- | --- | --- |
@@ -128,7 +128,7 @@ findings-as-rows, the Findings page, history and regression detection. Those wer
 
 ## Testing a build before it is tagged
 
-The AppStore entry pins an exact version — `ghcr.io/worph/touchstone:1.1.0`, never `latest`, because
+The AppStore entry pins an exact version — `ghcr.io/worph/touchstone:<version>` (whatever `Apps/Touchstone/docker-compose.yml` pins), never `latest`, because
 a store app that floats would change under an operator between two identical installs. That image
 only exists once a `v*` tag is pushed and `docker-publish.yml` has built it, so the normal release
 order is **tag, then bump the store entry**.
@@ -141,18 +141,18 @@ being "no". To try a build on a real box without tagging anything, ship the imag
 # 1. Build for the box's architecture. `docker build` produces a SINGLE arch — fine for one
 #    machine, never for the store, which requires amd64 *and* arm64 (hence the buildx/QEMU
 #    steps in the workflow). Check with `ssh <box> uname -m`.
-docker build -f deploy/Dockerfile -t ghcr.io/worph/touchstone:1.1.0-rc1 .
+docker build -f deploy/Dockerfile -t ghcr.io/worph/touchstone:1.2.22-rc1 .
 
 # 2. Send it. There is no registry in the middle, so this is a stream, not an scp of a file:
 #    ~450 MB uncompressed, roughly 95 MB over the wire.
-docker save ghcr.io/worph/touchstone:1.1.0-rc1 | gzip -1 | \
+docker save ghcr.io/worph/touchstone:1.2.22-rc1 | gzip -1 | \
   ssh admin@<box> 'gunzip | docker load'
 
 # 3. On the box: keep a copy you can put back, then point the compose at the loaded tag.
 ssh admin@<box>
 C=/DATA/AppData/casaos/apps/touchstone/docker-compose.yml
 sudo cp "$C" "$C.bak-pre-rc1"
-sudo sed -i 's|touchstone:1\.1\.0|touchstone:1.1.0-rc1|' "$C"
+sudo sed -i 's|touchstone:[0-9][0-9.]*$|touchstone:1.2.22-rc1|' "$C"
 
 # 4. Bring it up — and supply PUID/PGID/TZ yourself. See the warning below; without them
 #    `user: $PUID:$PGID` expands to `:` and the container starts as the wrong user or not

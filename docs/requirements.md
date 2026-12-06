@@ -83,7 +83,7 @@ matter and stays.
 | `beacon:9300`, "the same beacon n8n uses to publish" | `runner/prompt.ts:77,100` | **yes** — written into the prompt as an instruction |
 | Docmost slugs `In2NAGjv0h`, `LPwfKYUVig` | `runner/prompt.ts:100,106` | **yes** — the wiki is hosted there |
 | `beacon-yunderalabs.telegram-mcp` / `discord-mcp` | `services/notify.ts:32-33` | **yes** — outlet tool names |
-| Deploy target `touchstone-yunderalabs.nsl.sh` | `MVP.md` M7 | **yes** — see §3.5 |
+| Deploy target `touchstone-yunderalabs.nsl.sh` | `MVP.md` M7 (since retired) | **yes** — see §3.5 |
 | GitHub contents API, `Yundera/AppStore/Apps` | `store/registry.ts` | no — Yundera, and it is the subject |
 | Demo pool `app.nasselle.com`, `demostaging*.inojob.com` | `store/config.ts:176-177` | no — Nasselle, and it is the bench |
 
@@ -142,7 +142,7 @@ wants its own `protocols/` directory, that is pluggable tenants and it stays dro
 
 ### 3.5 The open one — where does Touchstone get deployed?
 
-[MVP.md](MVP.md) M7 names `touchstone-yunderalabs.nsl.sh` as the deploy target. If no endpoint may
+MVP.md M7 (since retired) names `touchstone-yunderalabs.nsl.sh` as the deploy target. If no endpoint may
 point at yunderalabs, the app being *hosted* there is at least worth a decision: it is not an
 outbound dependency, but it does mean the replacement lives on the box whose workflows it replaces.
 Options are to keep it (simplest — the agent and the bench are reachable from there), move it to one
@@ -611,7 +611,7 @@ Three decisions worth keeping:
 > small report of if there is new version and the time the current version have not been up to
 > date"*
 
-**This is the fifth sanctioned exception to the parity rule** ([ARCHITECTURE §1.4](ARCHITECTURE.md#14-capability-inventory-and-parity-matrix)).
+**This is the fifth sanctioned exception to the parity rule** ([ARCHITECTURE §1.4](architecture.md#14-capability-inventory-and-parity-matrix)).
 Neither n8n workflow does anything like it. It is here because the operator asked for it directly
 and because the answer turned out to be cheap: over the 71 apps of the Yundera store the whole
 check takes one to six seconds per app and needs no agent, no bench and no browser.

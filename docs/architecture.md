@@ -779,7 +779,7 @@ What went, and what it means:
 
 Small on purpose. There is no ingest endpoint in the target state, because the runner is
 in-process. A temporary one exists only during the transitional milestones in
-[MVP.md §8](MVP.md#8-order-of-work) — and note that nothing in n8n can call it without an edit to
+MVP.md §8 (since retired) — and note that nothing in n8n can call it without an edit to
 n8n, which §9 explains.
 
 | Method | Path | Purpose |

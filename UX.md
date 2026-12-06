@@ -1,11 +1,11 @@
 # Touchstone — Web UI
 
-Status: **Overview, Subject detail and Activity built.** Companion to
-[ARCHITECTURE.md](ARCHITECTURE.md). This document covers the pages and the two model decisions the
+Status: **Store, Subject detail, Activity, Status, Automation, Trials, the public board, Settings and Workshop built.** Companion to
+[docs/architecture.md](docs/architecture.md). This document covers the pages and the two model decisions the
 UI depends on — reports as files, and one alert instead of forty-nine.
 
-**Three pages.** The earlier design had five. Findings and Standards are gone with the
-capabilities behind them ([ARCHITECTURE.md §1.4 G](ARCHITECTURE.md#g-deliberately-dropped)), and
+The earlier design had five pages. Findings and Standards are gone with the
+capabilities behind them ([docs/architecture.md §1.4 G](docs/architecture.md#g-deliberately-dropped)), and
 Environment folded into Activity because benches, browsers and the agent are things you look at
 when something has gone wrong, which is the same moment you look at the log — and came back out
 on 2026-10-12 as **Status** (§2.3a), because folded in it was the block you scrolled past.
@@ -275,7 +275,7 @@ from the report prose is precisely the mistake the archive was cleaned of in P1.
   page names them from the archive rather than from a fixed pair.) The report is the evidence and
   it is the whole page below the
   fold; there is no findings sidebar, because findings are prose inside the report
-  ([ARCHITECTURE.md §1.4 G](ARCHITECTURE.md#g-deliberately-dropped)).
+  ([docs/architecture.md §1.4 G](docs/architecture.md#g-deliberately-dropped)).
 - **The blocked card names the reason and says `no try used`.** That sentence is the product.
 - **`try N · trigger`** on each card, because "why did this run" and "how many attempts has it had"
   are questions the wiki table could only answer in emoji.
@@ -339,7 +339,7 @@ from the report prose is precisely the mistake the archive was cleaned of in P1.
 - When the agent's declared risk and the sum of its items disagree, the header says so and
   keeps both. Picking one would look more certain than we are.
 - No history strip and no version picker — nothing reads past assays
-  ([ARCHITECTURE.md §4](ARCHITECTURE.md#reports-accumulate-nothing-reads-history)). Older files
+  ([docs/architecture.md §4](docs/architecture.md#reports-accumulate-nothing-reads-history)). Older files
   remain on disk for anyone who wants to `grep` them.
 
 ---
@@ -905,7 +905,7 @@ Docmost stops being storage. Layout inside the data dir:
 ```
 
 Sortable, greppable, one directory per subject inside one directory per store. Each file carries
-YAML frontmatter so it is self-describing — the full shape is in [MVP.md §5](MVP.md#5-contracts).
+YAML frontmatter so it is self-describing — the full shape is in [docs/architecture.md §4](docs/architecture.md#4-domain-model).
 
 The store level is a **namespace, not a uniqueness rule**: two stores may each ship a `FileBrowser`,
 and they are two subjects with two folders and two rows. Nothing in the UI mentions a store while

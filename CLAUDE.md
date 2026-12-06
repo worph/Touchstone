@@ -171,7 +171,7 @@ docker compose -f docker-compose.dev.yml logs -f
   VNC 5900, websockify 6080 and CDP 9222, and a second instance in dev's namespace collides on
   all of them.
 - `docker-compose.dev.yml` is development only. Production packaging is the AppShield sidecar
-  stack in ARCHITECTURE.md §8 and is a separate file that does not exist yet.
+  stack in docs/architecture.md §8 and is `Apps/Touchstone/docker-compose.yml`.
 
 ## Architecture
 
