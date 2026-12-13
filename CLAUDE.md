@@ -472,8 +472,8 @@ because its data access was smeared through two 200-line n8n Code nodes.
   Thirteen of the eighteen **read** (`get_workshop` is the thirteenth; the workshop's verbs are
   deliberately *not* tools — they open pull requests under a person's identity), and most of those read what is *written down* — the board, the
   archive, a report file, the fix brief, the log, the backlog — not the live process, which a
-  `tsx watch` restart empties while the operator is still waiting for the run it started
-  (HANDOFF §5k). Four of them are the same question at four depths, which is why their
+  `tsx watch` restart empties while the operator is still waiting for the run it started.
+  Four of them are the same question at four depths, which is why their
   descriptions work so hard to stay distinct: `get_board` (every app), `get_subject` (one
   app), `get_fix_brief` (its findings), `get_report` (the file, and the only place the
   evidence behind a *passing* requirement survives). The five that act are `run_assay`, the
@@ -706,9 +706,6 @@ audits now, so a switch flipped in passing is not a dry run any more — it is t
   kills every audit in flight** — several now — no report, no completion event, and the agent
   goes on recording against a ledger token that no longer exists. Finish server edits before
   dispatching a run.
-- The repo layout listed in IMPLEMENTATION.md §3 predates P2–P4 and names files that no longer
-  exist (`scheduler/tick.ts`, `eligibility.ts`, `lease.ts`, `services/browser.ts`, `tools/import.ts`).
-  The tree on disk is the truth; the doc's *rules* still hold.
 - `noUncheckedIndexedAccess` is on. Indexed reads are `T | undefined`.
 - Report filenames use ISO-8601 with `:` → `-` so they sort lexically and are portable.
 
