@@ -9,7 +9,7 @@
  *     of the report that evidences it (UX.md §2.2).
  */
 
-import MarkdownIt from 'markdown-it';
+import MarkdownIt, { type MarkdownIt as MarkdownItInstance } from 'markdown-it';
 import anchor from 'markdown-it-anchor';
 
 /**
@@ -28,13 +28,15 @@ export function slugify(text: string): string {
   );
 }
 
-function createRenderer(): MarkdownIt {
+function createRenderer(): MarkdownItInstance {
   const md = new MarkdownIt({
     html: false, // source HTML is escaped, never rendered
     linkify: true,
     breaks: false,
     typographer: false,
   });
+  // markdown-it 15 stopped linkifying bare domains (`example.com`) by default; keep them.
+  md.linkify.set({ fuzzyLink: true });
 
   md.use(anchor, {
     level: [1, 2, 3, 4, 5, 6],
@@ -79,7 +81,7 @@ export function extractHeadings(source: string): Heading[] {
     out.push({
       level: Number(open.tag.slice(1)) || 1,
       text: (inline?.content ?? '').trim(),
-      slug: open.attrGet('id') ?? '',
+      slug: String(open.attrGet('id') ?? ''),
     });
   }
   return out;

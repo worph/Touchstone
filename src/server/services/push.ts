@@ -11,7 +11,9 @@
  */
 
 import path from 'node:path';
-import webpush, { type PushSubscription, type WebPushError } from 'web-push';
+// web-push 4 is ESM-only with named exports and no default.
+import * as webpush from 'web-push';
+import type { PushSubscription, WebPushError } from 'web-push';
 
 import { readJson, writeJsonAtomic } from '../store/state.js';
 import type { EventLog } from './events.js';

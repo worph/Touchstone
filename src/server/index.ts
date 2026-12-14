@@ -918,7 +918,8 @@ await app.register(registerRoutes, {
 // instead and proxies /api here, so a missing dist/web is expected and not an error.
 const webRoot = fileURLToPath(new URL('../web', import.meta.url));
 if (existsSync(webRoot)) {
-  await app.register(fastifyStatic, { root: webRoot });
+  // @fastify/static 11 defaults dotfiles to 'ignore'; keep serving them as before.
+  await app.register(fastifyStatic, { root: webRoot, dotfiles: 'allow' });
   app.setNotFoundHandler((req, reply) => {
     if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'not found' });
     return reply.sendFile('index.html');
