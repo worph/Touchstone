@@ -7,6 +7,7 @@
     "jsx": "react-jsx",
     "strict": true,
     "noUncheckedIndexedAccess": true,
+    "noUncheckedSideEffectImports": false,
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
@@ -14,8 +15,7 @@
     "types": ["node", "vitest/globals"],
     "paths": {
       "@shared/*": ["./src/shared/*"]
-    },
-    "baseUrl": "."
+    }
   },
   "include": ["src", "tools", "test", "vite.config.ts"]
 }
