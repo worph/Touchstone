@@ -18,8 +18,12 @@
 #    rebuild, which is the whole point; what they need to *run* cannot follow them there, so
 #    `curl` and `jq` are installed below. Both are small, both are on amd64 and arm64, and
 #    neither is a native dependency of the Node build.
+#
+# The base image is pinned to a tag plus the digest of its multi-arch index, so two builds of
+# one commit start from the same bytes, and the apt pins below stay resolvable against it. Bump
+# both together: a new digest is the moment to re-read the bookworm versions.
 
-FROM node:22-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
 
 WORKDIR /app
 
@@ -38,7 +42,7 @@ RUN yarn build
 RUN yarn install --frozen-lockfile --non-interactive --production --ignore-scripts && yarn cache clean
 
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS runtime
 
 ENV NODE_ENV=production \
     TOUCHSTONE_DATA_DIR=/DATA \
@@ -50,8 +54,16 @@ WORKDIR /app
 # What a `*.sh` executor needs. `ca-certificates` is not optional: without it every registry
 # lookup fails TLS verification and every currency reading records `blocked`, which is honest
 # and useless.
+#
+# Pinned so the scripted sections get the same tools from every build of a commit. These are
+# the bookworm versions on 2026-12-15 (ca-certificates and jq from bookworm-security, curl from
+# the point release); when one disappears from the mirrors the build fails here, loudly, and
+# the pin is bumped on purpose rather than drifting.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl jq \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates=20250419~deb12u2 \
+      curl=7.88.1-10+deb12u15 \
+      jq=1.6-2.1+deb12u3 \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app/node_modules ./node_modules
