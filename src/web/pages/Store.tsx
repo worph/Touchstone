@@ -19,7 +19,7 @@
  * behaviour, we simply have not been able to look.
  */
 import { useCallback, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 
 import { subjectName } from '@shared/subject';
 import type { ScheduleResponse } from '@shared/schedule';
@@ -27,11 +27,11 @@ import type { SubjectState } from '@shared/types';
 import DeleteSubjectButton from '../components/DeleteSubjectButton';
 import AuditControl from '../components/AuditControl';
 import { StatusLegend } from '../components/StatusCell';
-import SubjectTable, { SubjectSummary } from '../components/SubjectTable';
+import SubjectTable, { SubjectSummary, SubjectToolbar, useSubjectFilters } from '../components/SubjectTable';
 import { EmptyState, Loading, Notice } from '../components/Ui';
 import { getAlerts, getSchedule, getSubjects, getWorkshop } from '../data/client';
 import { useAsync } from '../hooks/useAsync';
-import { duration, num, plural, sectionLabel } from '../lib/format';
+import { duration, plural } from '../lib/format';
 import {
   applyShow, deriveBacklog, FRESH_DAYS, search, sortSubjects, tally,
   type BlockedBacklog, type LiveRun,
@@ -39,7 +39,7 @@ import {
 import { useRunStatus } from '../data/runStatus';
 import { liveRunsOf } from '../lib/run';
 import { humaniseReason } from '../lib/status';
-import type { LegFilter, ShowFilter, SortKey } from '../types';
+import type { ShowFilter } from '../types';
 
 const SHOW_OPTIONS: { value: ShowFilter; label: string }[] = [
   { value: 'all', label: 'all' },
@@ -103,23 +103,10 @@ export default function Store() {
     },
     [live_schedule],
   );
-  const [params, setParams] = useSearchParams();
+  const filters = useSubjectFilters();
   const status = useRunStatus();
 
-  const q = params.get('q') ?? '';
-  const show = (params.get('show') as ShowFilter) ?? 'all';
-  const leg = (params.get('leg') as LegFilter) ?? 'any';
-  const sort = (params.get('sort') as SortKey) ?? 'risk';
-  const dir = (params.get('dir') as 'asc' | 'desc') ?? 'desc';
-
-  const set = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v == null || v === '' || v === 'all' || v === 'any') next.delete(k);
-      else next.set(k, v);
-    }
-    setParams(next, { replace: true });
-  };
+  const { q, show, leg, sort, dir, set, toggleShow } = filters;
 
   const subjects = useMemo(() => data ?? [], [data]);
 
@@ -168,11 +155,6 @@ export default function Store() {
       </div>
     );
   }
-
-  const toggleShow = (value: ShowFilter, forLeg: LegFilter) => {
-    const active = show === value && leg === forLeg;
-    set({ show: active ? null : value, leg: active ? null : forLeg });
-  };
 
   return (
     <div className="page page--wide">
@@ -226,52 +208,15 @@ export default function Store() {
         />
       ) : null}
 
-      <div className="toolbar">
-        <label>
-          show
-          <select
-            className="control"
-            value={show}
-            onChange={(e) => set({ show: e.target.value })}
-          >
-            {SHOW_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>{o.label}</option>
-            ))}
-          </select>
-        </label>
-
-        <label>
-          in
-          {/* One option per column the table draws, from the same derived list the tallies
-              use — a platform with a column and no way to filter on it is a column you
-              cannot ask a question about. */}
-          <select className="control" value={leg} onChange={(e) => set({ leg: e.target.value })}>
-            <option value="any">{t.sections.length > 2 ? 'any section' : 'either section'}</option>
-            {t.sections.map((s) => (
-              <option key={s.id} value={s.id}>{`${sectionLabel(s.id).toLowerCase()} only`}</option>
-            ))}
-          </select>
-        </label>
-
-        <span className="search">
-          <span className="glyph" aria-hidden="true">⌕</span>
-          <input
-            className="control"
-            type="search"
-            placeholder="subject, rule, image, ref…"
-            value={q}
-            onChange={(e) => set({ q: e.target.value })}
-            aria-label="Search subjects"
-          />
-        </span>
-
-        <span className="spacer" />
-        <span className="result-count">
-          {rows.length === subjects.length
-            ? plural(rows.length, 'subject')
-            : `${num(rows.length)} of ${num(subjects.length)} subjects`}
-        </span>
-      </div>
+      <SubjectToolbar
+        filters={filters}
+        options={SHOW_OPTIONS}
+        t={t}
+        shown={rows.length}
+        total={subjects.length}
+        noun="subject"
+        placeholder="subject, rule, image, ref…"
+      />
 
       <div className="panel">
         {rows.length === 0 ? (
@@ -280,7 +225,7 @@ export default function Store() {
             title="Nothing matches"
             sub="No subject satisfies this combination of filter and search."
             action={
-              <button className="btn" type="button" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+              <button className="btn" type="button" onClick={filters.clear}>
                 Clear filters
               </button>
             }

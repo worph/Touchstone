@@ -20,12 +20,11 @@ import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import { subjectName } from '../../shared/subject.js';
 import type { ReportResponse, SubjectState } from '../../shared/types.js';
 import { fixtureStore } from '../domain/fixtures.js';
-import { buildFixReport, fixReportFilename } from '../domain/fixreport.js';
-import { hallmarks, sortNewestFirst, subjectHallmark, subjectNames } from '../domain/hallmark.js';
+import { hallmarks, sortNewestFirst, subjectHallmark } from '../domain/hallmark.js';
 import { renderMarkdown } from '../domain/markdown.js';
-import { readStandards } from '../domain/standards.js';
-import { recordsForSubject, type AssayStore } from '../domain/store.js';
+import type { AssayStore } from '../domain/store.js';
 import { ambiguousMessage, resolveSubjectKey } from '../domain/subjects.js';
+import { hallmarkOptions, sendFixReport, subjectResolver } from './reads.js';
 import type { TrialRoutesOptions } from './trials.js';
 import type { UploadRoutesOptions } from './uploads.js';
 import type { BrowserRoutesOptions } from './browser.js';
@@ -230,39 +229,7 @@ const routes: FastifyPluginAsync<RoutesOptions> = async (app, options) => {
     ...(options.workshop ? { workshop: options.workshop } : {}),
   });
 
-  /**
-   * Subjects are addressed by key, `<origin>~<name>`, but a bare name still resolves — a URL
-   * bookmarked before stores existed, or a person typing an app name. `resolveSubjectKey` is
-   * the one matcher; `ambiguous` only becomes reachable with a second origin configured.
-   */
-  /**
-   * The rubric in force, per section — what the `standard` badge on a row is measured
-   * against.
-   *
-   * Read per request rather than captured, because the protocol directory is a volume: an
-   * edit made over SSH has to show up on the next page load, not on the next restart. The
-   * revision log is deliberately **not** consulted here — the badge only needs each section's
-   * current hash, and `moved_at` (which does read the log) is the scheduler's half.
-   *
-   * Undefined when there is no protocol store to ask, and every row then comes back without a
-   * `standard` at all rather than with a guess.
-   */
-  async function currentStandards() {
-    if (!options.protocols) return undefined;
-    try {
-      return (await readStandards(options.protocols)).sections;
-    } catch {
-      // A page that cannot read the rubric still has verdicts worth rendering; it just has
-      // nothing to qualify them with. Invariant 7's rule, applied one surface down.
-      return undefined;
-    }
-  }
-
-  function resolveSubject(input: string) {
-    const resolved = resolveSubjectKey(input, subjectNames(store.all()));
-    if (resolved.kind !== 'ok') return resolved;
-    return { kind: 'ok' as const, name: resolved.key, records: recordsForSubject(store, resolved.key) };
-  }
+  const resolveSubject = subjectResolver(store);
 
   /**
    * GET /subjects — the Store table. One row per **tracked** subject, both legs, risk
@@ -286,10 +253,7 @@ const routes: FastifyPluginAsync<RoutesOptions> = async (app, options) => {
   app.get('/subjects', async (): Promise<SubjectState[]> =>
     hallmarks(store.all(), {
       include: options.registry?.list() ?? [],
-      standards: await currentStandards(),
-      ...configuredTargets,
-      ...(options.registry ? { versions: options.registry.versions() } : {}),
-      ...(options.registry ? { delisted: options.registry.delisted() } : {}),
+      ...(await hallmarkOptions(options, configuredTargets)),
     }));
 
   /**
@@ -334,12 +298,11 @@ const routes: FastifyPluginAsync<RoutesOptions> = async (app, options) => {
     }
     if (resolved.kind === 'ok') {
       return {
-        subject: subjectHallmark(resolved.name, resolved.records, {
-          standards: await currentStandards(),
-          ...configuredTargets,
-          ...(options.registry ? { versions: options.registry.versions() } : {}),
-          ...(options.registry ? { delisted: options.registry.delisted() } : {}),
-        }).state,
+          subject: subjectHallmark(
+            resolved.name,
+            resolved.records,
+            await hallmarkOptions(options, configuredTargets),
+          ).state,
         history: sortNewestFirst(resolved.records), // newest first, both legs interleaved
         ...(await queueOf(resolved.name)),
         ...workshopOf(resolved.name),
@@ -446,25 +409,7 @@ const routes: FastifyPluginAsync<RoutesOptions> = async (app, options) => {
     }
     if (resolved.kind !== 'ok') return fail(reply, 404, `unknown subject: ${request.params.name}`);
 
-    const state = subjectHallmark(resolved.name, resolved.records, configuredTargets).state;
-    const markdown = buildFixReport({
-      // The brief is for a person fixing an app, so it is headed with the app's name. The
-      // store it came from is already in the `subject_ref` line the report quotes.
-      subject: state.label,
-      // Every section the subject has, in the order the archive reports them — the brief is
-      // as wide as the protocol is, not as wide as a two-column table.
-      sections: Object.values(state.sections)
-        .filter(Boolean)
-        .map((rec) => ({ meta: rec!.meta, path: rec!.path })),
-    });
-    // No assay at all. There is nothing honest to brief anyone on, and an empty document
-    // would read as a clean bill of health.
-    if (!markdown) return fail(reply, 404, `no assay to report on for ${resolved.name}`);
-
-    return reply
-      .type('text/markdown; charset=utf-8')
-      .header('content-disposition', `inline; filename="${fixReportFilename(state.label)}"`)
-      .send(markdown);
+    return sendFixReport(reply, resolved.name, resolved.records, configuredTargets);
   });
 
   // GET /reports/:subject/:file — the rendered report and its source.

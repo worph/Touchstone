@@ -28,12 +28,11 @@
 import type { FastifyPluginAsync, FastifyReply, RouteOptions } from 'fastify';
 
 import type { SubjectState } from '../../shared/types.js';
-import { buildFixReport, fixReportFilename } from '../domain/fixreport.js';
-import { hallmarks, subjectHallmark, subjectNames } from '../domain/hallmark.js';
-import { readStandards } from '../domain/standards.js';
-import { recordsForSubject, type AssayStore } from '../domain/store.js';
+import { hallmarks, subjectHallmark } from '../domain/hallmark.js';
+import type { AssayStore } from '../domain/store.js';
 import type { ProtocolStore } from '../store/protocols.js';
-import { ambiguousMessage, resolveSubjectKey } from '../domain/subjects.js';
+import { ambiguousMessage } from '../domain/subjects.js';
+import { hallmarkOptions, sendFixReport, subjectResolver } from './reads.js';
 
 export interface PublicRoutesOptions {
   /** The archive. Same instance the operator routes read — one composition, one answer. */
@@ -95,46 +94,13 @@ const routes: FastifyPluginAsync<PublicRoutesOptions> = async (app, options) => 
   const store = options.store;
   const configuredTargets = options.targets ? { targets: options.targets } : {};
 
-  /**
-   * Resolve what somebody typed, exactly as the operator routes do — a bare `FileBrowser`
-   * still works, and two stores shipping that name is a 400 naming both rather than a guess.
-   * Only the archive is consulted here, deliberately: the registry is the *loop's* list of
-   * what it intends to audit, and a public board should show what has been assayed, not what
-   * is on a backlog.
-   */
-  /** The same read the operator routes make, and for the same reason. */
-  async function currentStandards() {
-    if (!options.protocols) return undefined;
-    try {
-      return (await readStandards(options.protocols)).sections;
-    } catch {
-      return undefined;
-    }
-  }
-
-  function resolve(input: string) {
-    const resolved = resolveSubjectKey(input, subjectNames(store.all()));
-    if (resolved.kind !== 'ok') return resolved;
-    return {
-      kind: 'ok' as const,
-      name: resolved.key,
-      records: recordsForSubject(store, resolved.key),
-    };
-  }
+  const resolve = subjectResolver(store);
 
   // GET /public/subjects — the board. Byte-for-byte the operator table's rows, because it is
   // the same call: a public verdict that differs from the internal one is the bug this
   // namespace would otherwise invite.
   app.get('/public/subjects', async (): Promise<SubjectState[]> =>
-    hallmarks(store.all(), {
-      standards: await currentStandards(),
-      ...configuredTargets,
-      ...(options.registry ? { versions: options.registry.versions() } : {}),
-      // An app author looking for their own app is the reader most owed this: their app is
-      // on a public board carrying a verdict, and it is not in the store any more. Without
-      // the mark the row is indistinguishable from one we are still auditing.
-      ...(options.registry ? { delisted: options.registry.delisted() } : {}),
-    }));
+    hallmarks(store.all(), await hallmarkOptions(options, configuredTargets)));
 
   // GET /public/subjects/:name — one app. The current assay per section and what each
   // recorded; no history, no report paths to follow, no run state.
@@ -144,12 +110,11 @@ const routes: FastifyPluginAsync<PublicRoutesOptions> = async (app, options) => 
       return fail(reply, 400, ambiguousMessage(request.params.name, resolved.candidates));
     }
     if (resolved.kind !== 'ok') return fail(reply, 404, `unknown subject: ${request.params.name}`);
-    return subjectHallmark(resolved.name, resolved.records, {
-      standards: await currentStandards(),
-      ...configuredTargets,
-      ...(options.registry ? { versions: options.registry.versions() } : {}),
-      ...(options.registry ? { delisted: options.registry.delisted() } : {}),
-    }).state;
+    return subjectHallmark(
+      resolved.name,
+      resolved.records,
+      await hallmarkOptions(options, configuredTargets),
+    ).state;
   });
 
   /**
@@ -167,21 +132,7 @@ const routes: FastifyPluginAsync<PublicRoutesOptions> = async (app, options) => 
     }
     if (resolved.kind !== 'ok') return fail(reply, 404, `unknown subject: ${request.params.name}`);
 
-    const state = subjectHallmark(resolved.name, resolved.records, configuredTargets).state;
-    const markdown = buildFixReport({
-      subject: state.label,
-      sections: Object.values(state.sections)
-        .filter(Boolean)
-        .map((rec) => ({ meta: rec!.meta, path: rec!.path })),
-    });
-    // Nothing to brief anyone on. An empty document would read as a clean bill of health,
-    // which on a page aimed at the app's author is the worst possible thing to be wrong about.
-    if (!markdown) return fail(reply, 404, `no assay to report on for ${resolved.name}`);
-
-    return reply
-      .type('text/markdown; charset=utf-8')
-      .header('content-disposition', `inline; filename="${fixReportFilename(state.label)}"`)
-      .send(markdown);
+    return sendFixReport(reply, resolved.name, resolved.records, configuredTargets);
   });
 };
 

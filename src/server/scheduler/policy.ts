@@ -689,30 +689,99 @@ export function decide(input: PolicyInput): TickDecision {
 
 /** The single-flight pick: one run at a time, anywhere. See `PolicyInput.free`. */
 function decideSingle(input: PolicyInput): TickDecision {
-  const { constants, now } = input;
-  const { schedule, reclaimed, busy, unparked, eligible, restandard, rechanged, reflagged, parked } =
-    plan(input);
-
+  const p = plan(input);
   const base = {
-    backlog: eligible.length,
-    reclaimed,
-    unparked,
-    parked: parked.length,
+    backlog: p.eligible.length,
+    reclaimed: p.reclaimed,
+    unparked: p.unparked,
+    parked: p.parked.length,
   };
+  const heads = queueHeads(input, p);
+  const { waitingOn } = heads;
+  const choice = chooseSingle(input, p, heads);
+  // Every line that is held, whatever this tick did. On a tick that dispatched the Yundera
+  // line, this is the only thing that says the FOSS pool is down — and without it the
+  // transition logging in `scheduler/index.ts` could never fire for a second pool.
+  const gated = heads.gatedLines.length > 0 ? { gated: heads.gatedLines } : {};
 
-  let action: 'audit' | 'trial' | 'idle' = 'idle';
+  // The trial half of the queue is still gated on the **default** line, because a trial has no
+  // line of its own: it audits a store zip against every section the protocol declares, and the
+  // one it most needs a bench for is the default platform's. A trial that ran with a dead pool
+  // would answer the static half and record `functional` blocked, and a PR author reading that
+  // reasonably concludes the app is fine.
+  if (choice.action === 'trial' && !lineAvailable(input, DEFAULT_TARGET)) {
+    return {
+      ...base,
+      action: 'idle',
+      reason: gatedReason(input, [DEFAULT_TARGET]),
+      ...(waitingOn ? { waiting_on: waitingOn } : {}),
+      ...gated,
+    };
+  }
+
+  const dispatch = dispatchOf(input, p.schedule, choice);
+  return {
+    ...base,
+    action: choice.action,
+    subject: choice.picked?.subject,
+    trial: choice.trial,
+    source: choice.source,
+    reason: choice.reason,
+    dispatches: dispatch ? [dispatch] : [],
+    // **Only when there is a scope to name.** An empty array here would reach the runner as
+    // "audit these zero sections" — and the case that produces one is a protocol directory
+    // that could not be read, where the honest answer is the one this had before scopes
+    // existed: no scope, audit everything the protocol declares.
+    ...(choice.picked
+      ? { line: choice.picked.line, ...(dispatch?.sections ? { sections: dispatch.sections } : {}) }
+      : {}),
+    ...gated,
+    // Only when nothing is moving. On a tick that dispatched, the head *is* the thing that
+    // started, and repeating it as "waiting" would be a lie a page would render.
+    ...(choice.action === 'idle' && waitingOn ? { waiting_on: waitingOn } : {}),
+    try_n: dispatch?.try_n,
+  };
+}
+
+/** What `plan()` works out for one tick: the schedule, the backlog in order, and why each cell is in it. */
+type Plan = ReturnType<typeof plan>;
+
+/** The front of the single-flight queue — see `queueHeads`. */
+interface QueueHeads {
+  /** Each line's head, where the line can be claimed, in queue order. */
+  runnable: Cell[];
+  /** The lines whose head cannot be claimed. */
+  gatedLines: LineKey[];
+  headTrial: NonNullable<PolicyInput['queuedTrials']>[number] | undefined;
+  /** The oldest request that may be dispatched. */
+  headCell: Cell | undefined;
+  /** Whether the trial at the head was asked for before the subject request at the head. */
+  trialFirst: boolean;
+  /** What the queue is waiting on, for the branches that idle while somebody is in line. */
+  waitingOn: string | undefined;
+}
+
+/** What the single-flight tick does, before it is written up as a `TickDecision`. */
+interface SinglePick {
+  action: 'audit' | 'trial' | 'idle';
   /** The cell this tick would audit — subject and platform together. */
-  let picked: Cell | undefined;
-  let subject: string | undefined;
-  let trial: string | undefined;
-  let source: 'requested' | 'backlog' | undefined;
-  let reason: string;
+  picked?: Cell;
+  trial?: string;
+  source?: 'requested' | 'backlog';
+  reason: string;
+}
 
-  const cooldownLeft = Math.max(
-    0,
-    Math.ceil(constants.cooldown_min - minutesSince(input.lastFinishedAt, now)),
-  );
+/** A capability nothing supplies is available, matching `resolveCapabilities`' property 4. */
+function lineAvailable(input: PolicyInput, line: LineKey): boolean {
+  return input.capabilities[line]?.available ?? true;
+}
 
+/**
+ * The front of the single-flight queue: each line's head, which of them can run, and which
+ * request — a trial or a subject — was asked for first.
+ */
+function queueHeads(input: PolicyInput, p: Plan): QueueHeads {
+  const { schedule, eligible, reflagged } = p;
   // ── the head of the request queue ─────────────────────────────────────────────────────
   // Two halves, one line. A trial is stored and a subject request is derived, but they were
   // both asked for at a moment, and that moment is the only thing that orders them: one
@@ -726,15 +795,13 @@ function decideSingle(input: PolicyInput): TickDecision {
   // over a gated line to run a different one is not skipping, and it is what turns a FOSS
   // outage from "all auditing stops" into "the FOSS line waits".
   //
-  // A capability nothing supplies is available, matching `resolveCapabilities`' property 4.
-  const available = (line: LineKey): boolean => input.capabilities[line]?.available ?? true;
   // Each line's head, in the global order `plan()` sorted — requested first by ask time, then
   // stalest. `Map` keeps insertion order, so the first *available* head is also the earliest.
   const headOfLine = new Map<LineKey, Cell>();
   for (const cell of eligible) if (!headOfLine.has(cell.line)) headOfLine.set(cell.line, cell);
   const heads = [...headOfLine.values()];
-  const runnable = heads.filter((c) => available(c.line));
-  const gatedLines = heads.filter((c) => !available(c.line)).map((c) => c.line);
+  const runnable = heads.filter((c) => lineAvailable(input, c.line));
+  const gatedLines = heads.filter((c) => !lineAvailable(input, c.line)).map((c) => c.line);
 
   const headTrial = (input.queuedTrials ?? [])[0];
   // Two heads, and the difference is load-bearing. `headCell` is what may be *dispatched*, so
@@ -754,150 +821,135 @@ function decideSingle(input: PolicyInput): TickDecision {
   const trialFirst =
     Boolean(headTrial) &&
     (!headSubject || Number.isNaN(subjectAt) || (!Number.isNaN(trialAt) && trialAt <= subjectAt));
-  // What the queue is waiting on, for the branches that idle while somebody is in line.
   const waitingOn = headTrial || headSubject
     ? trialFirst
       ? `trial of ${headTrial!.subject}`
       : headSubject
     : undefined;
+  return { runnable, gatedLines, headTrial, headCell, trialFirst, waitingOn };
+}
+
+/**
+ * What the single-flight tick does — the policy's priority table. The first rule that applies
+ * decides, and every rule that idles says why.
+ */
+function chooseSingle(input: PolicyInput, p: Plan, heads: QueueHeads): SinglePick {
+  const { constants, now } = input;
+  const { busy, eligible, parked } = p;
+  const { runnable, gatedLines, headTrial, headCell, trialFirst } = heads;
+  const cooldownLeft = Math.max(
+    0,
+    Math.ceil(constants.cooldown_min - minutesSince(input.lastFinishedAt, now)),
+  );
 
   if (busy) {
-    reason = `audit already in progress (${busy.subject}, since ${busy.since})`;
-  } else if (input.agentBusy) {
+    return { action: 'idle', reason: `audit already in progress (${busy.subject}, since ${busy.since})` };
+  }
+  if (input.agentBusy) {
     // The agent is held by something holding no claim, which in practice means a trial: it
     // owns no schedule row by design, so the claim-derived `busy` above is blind to it. Same
     // answer, different evidence, and it must be its own branch or a tick kicked the instant
     // an audit finishes would dispatch straight into the running trial and learn nothing.
-    reason = 'the agent is busy with a trial';
-  } else if (headTrial && trialFirst) {
-    action = 'trial';
-    trial = headTrial.slug;
-    source = 'requested';
-    reason = `requested — trial of ${headTrial.subject}`;
-  } else if (headCell) {
-    action = 'audit';
-    picked = headCell;
-    subject = headCell.subject;
-    source = 'requested';
-    reason = 'requested — somebody asked for this app';
-  } else if (input.lastFinishedAt && cooldownLeft > 0) {
-    const ago = Math.round(minutesSince(input.lastFinishedAt, now));
-    reason = `cooldown — last audit finished ${ago}m ago, ${cooldownLeft}m left`;
-  } else if (eligible.length === 0) {
-    // Two clauses when there is something to say, because "empty" and "nothing left to do" are
-    // not the same statement and only one of them is ever true of a parked registry.
-    const fresh = input.subjects.length - parked.length;
-    reason =
-      parked.length > 0
-        ? `backlog empty — ${fresh} app(s) audited within ${constants.fresh_days}d, ${parked.length} parked`
-        : `backlog empty — all ${input.subjects.length} app(s) audited within ${constants.fresh_days}d`;
-  } else if (runnable.length === 0) {
-    // Everything eligible is on a gated line. This is the D7 idle, and it now names the line
-    // rather than "the demo bench": with two pools, "no usable demo bench" while the FOSS
-    // line is the held one sends the operator to the wrong board.
-    const notes = gatedLines.map((line) => input.capabilities[line]?.note).filter(Boolean);
-    const which =
-      // One pool, and it is the default one: the sentence an operator has always read, and
-      // the prefix `gatedLines()` falls back to parsing. Naming the line here would be
-      // "no usable bench for bench", which is worse English about the same fact.
-      gatedLines.length === 1 && gatedLines[0] === DEFAULT_TARGET
-        ? 'no usable demo bench'
-        : `no usable bench for ${gatedLines.join(', ')}`;
-    reason = which + (notes.length > 0 ? ` — ${notes.join('; ')}` : '');
-  } else {
-    action = 'audit';
-    picked = runnable[0];
-    subject = picked!.subject;
-    source = 'backlog';
-    const last = input.lastDoneAt[subject]?.[picked!.line];
-    const stale = daysSince(last, now);
-    reason = Number.isFinite(stale)
-      ? `last run ${String(last).slice(0, 10)}, ${Math.floor(stale)}d ago`
-      : 'never run';
-    const key = cellKey(subject, picked!.line);
-    // Said out loud, because this is the second place after the bench gate where the pick is
-    // *expected* to differ from n8n's: n8n has no notion of the standard moving, so a shadow
-    // diff on this tick is the feature working rather than a divergence to chase.
-    if (restandard.has(key)) {
-      reason += ` · standard revised ${String(input.standardMovedAt?.[picked!.line]).slice(0, 10)}`;
-    }
-    if (rechanged.has(key)) reason += ' · app changed in the store';
-    // Named for the same reason as the clause above: n8n has no flag, so a shadow diff on
-    // this tick is somebody having asked rather than a divergence to chase.
-    if (reflagged.has(key)) reason += ' · flagged for re-audit';
+    return { action: 'idle', reason: 'the agent is busy with a trial' };
   }
-
-  // The trial half of the queue is still gated on the **default** line, because a trial has no
-  // line of its own: it audits a store zip against every section the protocol declares, and the
-  // one it most needs a bench for is the default platform's. A trial that ran with a dead pool
-  // would answer the static half and record `functional` blocked, and a PR author reading that
-  // reasonably concludes the app is fine.
-  if (action === 'trial' && !available(DEFAULT_TARGET)) {
-    const note = input.capabilities[DEFAULT_TARGET]?.note;
+  if (headTrial && trialFirst) {
     return {
-      ...base,
-      action: 'idle',
-      reason: `no usable demo bench${note ? ` — ${note}` : ''}`,
-      ...(waitingOn ? { waiting_on: waitingOn } : {}),
-      ...(gatedLines.length > 0 ? { gated: gatedLines } : {}),
+      action: 'trial',
+      trial: headTrial.slug,
+      source: 'requested',
+      reason: `requested — trial of ${headTrial.subject}`,
     };
   }
+  if (headCell) {
+    return { action: 'audit', picked: headCell, source: 'requested', reason: 'requested — somebody asked for this app' };
+  }
+  if (input.lastFinishedAt && cooldownLeft > 0) {
+    const ago = Math.round(minutesSince(input.lastFinishedAt, now));
+    return { action: 'idle', reason: `cooldown — last audit finished ${ago}m ago, ${cooldownLeft}m left` };
+  }
+  if (eligible.length === 0) return { action: 'idle', reason: emptyReason(input, parked.length) };
+  // Everything eligible is on a gated line. This is the D7 idle, and it names the line.
+  if (runnable.length === 0) return { action: 'idle', reason: gatedReason(input, gatedLines) };
+  const picked = runnable[0]!;
+  return { action: 'audit', picked, source: 'backlog', reason: backlogReason(input, picked, p) };
+}
 
-  const scope = picked ? scopeOf(input, picked.line) : [];
-  const tryN =
-    action === 'audit' && picked
-      ? (cellOf(schedule[picked.subject], picked.line)?.try_n ?? 0) + 1
-      : undefined;
-  const dispatches: Dispatch[] =
-    action === 'audit' && picked
-      ? [{
-          action: 'audit',
-          subject: picked.subject,
-          line: picked.line,
-          ...(scope.length > 0 ? { sections: scope } : {}),
-          source: source!,
-          reason,
-          try_n: tryN!,
-        }]
-      : action === 'trial' && trial
-        ? [{
-            action: 'trial',
-            trial,
-            line: (input.queuedTrials ?? []).find((t) => t.slug === trial)?.target ?? DEFAULT_TARGET,
-            source: 'requested',
-            reason,
-          }]
-        : [];
+/** The one run a single-flight pick starts, if it starts one. */
+function dispatchOf(input: PolicyInput, schedule: Plan['schedule'], choice: SinglePick): Dispatch | undefined {
+  if (choice.picked) {
+    const { subject, line } = choice.picked;
+    const scope = scopeOf(input, line);
+    return {
+      action: 'audit',
+      subject,
+      line,
+      ...(scope.length > 0 ? { sections: scope } : {}),
+      source: choice.source!,
+      reason: choice.reason,
+      try_n: (cellOf(schedule[subject], line)?.try_n ?? 0) + 1,
+    };
+  }
+  if (choice.trial) {
+    return {
+      action: 'trial',
+      trial: choice.trial,
+      line: (input.queuedTrials ?? []).find((t) => t.slug === choice.trial)?.target ?? DEFAULT_TARGET,
+      source: 'requested',
+      reason: choice.reason,
+    };
+  }
+  return undefined;
+}
 
-  return {
-    ...base,
-    action,
-    subject,
-    trial,
-    source,
-    reason,
-    dispatches,
-    // **Only when there is a scope to name.** An empty array here would reach the runner as
-    // "audit these zero sections" — and the case that produces one is a protocol directory
-    // that could not be read, where the honest answer is the one this had before scopes
-    // existed: no scope, audit everything the protocol declares.
-    ...(picked
-      ? {
-          line: picked.line,
-          ...(scopeOf(input, picked.line).length > 0
-            ? { sections: scopeOf(input, picked.line) }
-            : {}),
-        }
-      : {}),
-    // Every line that is held, whatever this tick did. On a tick that dispatched the Yundera
-    // line, this is the only thing that says the FOSS pool is down — and without it the
-    // transition logging in `scheduler/index.ts` could never fire for a second pool.
-    ...(gatedLines.length > 0 ? { gated: gatedLines } : {}),
-    // Only when nothing is moving. On a tick that dispatched, the head *is* the thing that
-    // started, and repeating it as "waiting" would be a lie a page would render.
-    ...(action === 'idle' && waitingOn ? { waiting_on: waitingOn } : {}),
-    try_n: tryN,
-  };
+/**
+ * Why there is nothing to do. Two clauses when there is something to say, because "empty" and
+ * "nothing left to do" are not the same statement and only one of them is ever true of a
+ * parked registry.
+ */
+function emptyReason(input: PolicyInput, parked: number): string {
+  const { fresh_days } = input.constants;
+  const fresh = input.subjects.length - parked;
+  return parked > 0
+    ? `backlog empty — ${fresh} app(s) audited within ${fresh_days}d, ${parked} parked`
+    : `backlog empty — all ${input.subjects.length} app(s) audited within ${fresh_days}d`;
+}
+
+/**
+ * Why nothing eligible can run: the gate's wording (`gateText`) and what each held pool said.
+ *
+ * It names the line rather than "the demo bench": with two pools, "no usable demo bench" while
+ * the FOSS line is the held one sends the operator to the wrong board.
+ */
+function gatedReason(input: PolicyInput, gatedLines: LineKey[]): string {
+  const notes = gatedLines.map((line) => input.capabilities[line]?.note).filter(Boolean);
+  return gateText(gatedLines) + (notes.length > 0 ? ` — ${notes.join('; ')}` : '');
+}
+
+/**
+ * Why a backlog cell is due: how stale it is, then each thing that moved it.
+ *
+ * Said out loud, because these are where the pick is *expected* to differ from n8n's: n8n has
+ * no notion of the standard moving and no flag, so a shadow diff on such a tick is the feature
+ * working rather than a divergence to chase.
+ */
+function backlogReason(
+  input: PolicyInput,
+  cell: Cell,
+  marks: { restandard: ReadonlySet<string>; rechanged: ReadonlySet<string>; reflagged: ReadonlySet<string> },
+): string {
+  const { subject, line } = cell;
+  const last = input.lastDoneAt[subject]?.[line];
+  const stale = daysSince(last, input.now);
+  let reason = Number.isFinite(stale)
+    ? `last run ${String(last).slice(0, 10)}, ${Math.floor(stale)}d ago`
+    : 'never run';
+  const key = cellKey(subject, line);
+  if (marks.restandard.has(key)) {
+    reason += ` · standard revised ${String(input.standardMovedAt?.[line]).slice(0, 10)}`;
+  }
+  if (marks.rechanged.has(key)) reason += ' · app changed in the store';
+  if (marks.reflagged.has(key)) reason += ' · flagged for re-audit';
+  return reason;
 }
 
 /**
@@ -920,7 +972,6 @@ function decideSingle(input: PolicyInput): TickDecision {
  * head is oldest rather than whatever claim happened to be first.
  */
 function decideConcurrent(input: PolicyInput, free: NonNullable<PolicyInput['free']>): TickDecision {
-  const { constants } = input;
   const { schedule, reclaimed, busy, unparked, eligible, restandard, rechanged, reflagged, parked, tier } =
     plan(input);
   void busy;
@@ -1100,21 +1151,9 @@ function decideConcurrent(input: PolicyInput, free: NonNullable<PolicyInput['fre
       continue;
     }
     const { subject, line } = c.cell;
-    const key = cellKey(subject, line);
-    let reason: string;
-    if (c.requested) {
-      reason = 'requested — somebody asked for this app';
-    } else {
-      const last = input.lastDoneAt[subject]?.[line];
-      const stale = daysSince(last, input.now);
-      reason = Number.isFinite(stale)
-        ? `last run ${String(last).slice(0, 10)}, ${Math.floor(stale)}d ago`
-        : 'never run';
-      if (restandard.has(key)) {
-        reason += ` · standard revised ${String(input.standardMovedAt?.[line]).slice(0, 10)}`;
-      }
-      if (rechanged.has(key)) reason += ' · app changed in the store';
-    }
+    const reason = c.requested
+      ? 'requested — somebody asked for this app'
+      : backlogReason(input, c.cell, { restandard, rechanged, reflagged });
     const scope = scopeOf(input, line);
     dispatches.push({
       action: 'audit',
@@ -1138,11 +1177,7 @@ function decideConcurrent(input: PolicyInput, free: NonNullable<PolicyInput['fre
   if (first) {
     reason = first.reason;
   } else if (candidates.length === 0) {
-    const fresh = input.subjects.length - parked.length;
-    reason =
-      parked.length > 0
-        ? `backlog empty — ${fresh} app(s) audited within ${constants.fresh_days}d, ${parked.length} parked`
-        : `backlog empty — all ${input.subjects.length} app(s) audited within ${constants.fresh_days}d`;
+    reason = emptyReason(input, parked.length);
   } else if (held.length === 1) {
     reason = held[0]!.reason;
   } else {

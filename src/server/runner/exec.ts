@@ -319,6 +319,37 @@ const BADGE_STATES: readonly BadgeState[] = ['ok', 'warn', 'bad', 'unknown'];
  * may set.
  */
 export function parseOutput(text: string): { ok: true; output: ScriptOutput } | { ok: false; detail: string } {
+  const envelope = parseEnvelope(text);
+  if (!envelope.ok) return envelope;
+  const { o, status } = envelope;
+
+  const output: ScriptOutput = { status };
+  const reason = str(o.reason, 200);
+  if (reason) output.reason = reason;
+  const badge = str(o.badge, MAX_BADGE);
+  if (badge) output.badge = badge;
+  if (typeof o.badge_state === 'string' && (BADGE_STATES as readonly string[]).includes(o.badge_state)) {
+    output.badge_state = o.badge_state as BadgeState;
+  }
+  const summary = str(o.summary, 400);
+  if (summary) output.summary = summary;
+  const body = str(o.body, 200_000);
+  if (body) output.body = body;
+
+  const columns = parseColumns(o.columns);
+  if (columns) output.columns = columns;
+  const rows = parseRows(o.rows);
+  if (rows) output.rows = rows;
+  const requirements = parseRequirements(o.requirements);
+  if (requirements) output.requirements = requirements;
+
+  return { ok: true, output };
+}
+
+/** Stdout as a JSON object and the `status` it declares, or why it is not one. */
+function parseEnvelope(
+  text: string,
+): { ok: true; o: Record<string, unknown>; status: ScriptOutput['status'] } | { ok: false; detail: string } {
   if (text === '') return { ok: false, detail: 'the script wrote nothing to stdout' };
   let raw: unknown;
   try {
@@ -332,77 +363,70 @@ export function parseOutput(text: string): { ok: true; output: ScriptOutput } | 
   const o = raw as Record<string, unknown>;
   const status = o.status === 'blocked' ? 'blocked' : o.status === 'done' || o.status === undefined ? 'done' : null;
   if (status === null) return { ok: false, detail: `unknown status \`${String(o.status)}\`` };
+  return { ok: true, o, status };
+}
 
-  const output: ScriptOutput = { status };
-  const str = (v: unknown, max: number): string | undefined => {
-    if (typeof v !== 'string') return undefined;
-    const t = v.trim();
-    return t === '' ? undefined : t.slice(0, max);
-  };
+/** A trimmed string capped at `max`, or nothing when there is no text. */
+function str(v: unknown, max: number): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  return t === '' ? undefined : t.slice(0, max);
+}
 
-  const reason = str(o.reason, 200);
-  if (reason) output.reason = reason;
-  const badge = str(o.badge, MAX_BADGE);
-  if (badge) output.badge = badge;
-  if (typeof o.badge_state === 'string' && (BADGE_STATES as readonly string[]).includes(o.badge_state)) {
-    output.badge_state = o.badge_state as BadgeState;
+/** `columns` — how the script asks for its rows to be drawn. An entry without a `key` is dropped. */
+function parseColumns(raw: unknown): ScriptColumn[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const columns: ScriptColumn[] = [];
+  for (const c of raw.slice(0, MAX_COLUMNS)) {
+    if (!c || typeof c !== 'object') continue;
+    const col = c as Record<string, unknown>;
+    const key = str(col.key, 60);
+    if (!key) continue;
+    columns.push({
+      key,
+      ...(str(col.label, 60) ? { label: str(col.label, 60)! } : {}),
+      ...(col.align === 'right' ? { align: 'right' as const } : {}),
+      ...(col.kind === 'since' ? { kind: 'since' as const } : {}),
+    });
   }
-  const summary = str(o.summary, 400);
-  if (summary) output.summary = summary;
-  const body = str(o.body, 200_000);
-  if (body) output.body = body;
+  return columns.length > 0 ? columns : undefined;
+}
 
-  if (Array.isArray(o.columns)) {
-    const columns: ScriptColumn[] = [];
-    for (const c of o.columns.slice(0, MAX_COLUMNS)) {
-      if (!c || typeof c !== 'object') continue;
-      const col = c as Record<string, unknown>;
-      const key = str(col.key, 60);
-      if (!key) continue;
-      columns.push({
-        key,
-        ...(str(col.label, 60) ? { label: str(col.label, 60)! } : {}),
-        ...(col.align === 'right' ? { align: 'right' as const } : {}),
-        ...(col.kind === 'since' ? { kind: 'since' as const } : {}),
-      });
+/** `rows` — one object per row, scalar cells only, strings capped. */
+function parseRows(raw: unknown): Record<string, string | number | boolean | null>[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const rows: Record<string, string | number | boolean | null>[] = [];
+  for (const r of raw.slice(0, MAX_ROWS)) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const row: Record<string, string | number | boolean | null> = {};
+    for (const [k, v] of Object.entries(r as Record<string, unknown>).slice(0, MAX_COLUMNS)) {
+      if (v === null || typeof v === 'number' || typeof v === 'boolean') row[k] = v;
+      else if (typeof v === 'string') row[k] = v.slice(0, 300);
     }
-    if (columns.length > 0) output.columns = columns;
+    rows.push(row);
   }
+  return rows.length > 0 ? rows : undefined;
+}
 
-  if (Array.isArray(o.rows)) {
-    const rows: Record<string, string | number | boolean | null>[] = [];
-    for (const r of o.rows.slice(0, MAX_ROWS)) {
-      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
-      const row: Record<string, string | number | boolean | null> = {};
-      for (const [k, v] of Object.entries(r as Record<string, unknown>).slice(0, MAX_COLUMNS)) {
-        if (v === null || typeof v === 'number' || typeof v === 'boolean') row[k] = v;
-        else if (typeof v === 'string') row[k] = v.slice(0, 300);
-      }
-      rows.push(row);
-    }
-    if (rows.length > 0) output.rows = rows;
+/** `requirements` — each needs an `id` and a known verdict; an unknown severity is dropped, not guessed. */
+function parseRequirements(raw: unknown): ScriptRequirement[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const reqs: ScriptRequirement[] = [];
+  for (const r of raw.slice(0, MAX_REQUIREMENTS)) {
+    if (!r || typeof r !== 'object') continue;
+    const req = r as Record<string, unknown>;
+    const id = str(req.id, 80);
+    if (!id) continue;
+    if (typeof req.verdict !== 'string' || !(VERDICTS as readonly string[]).includes(req.verdict)) continue;
+    reqs.push({
+      id,
+      verdict: req.verdict as RequirementVerdict,
+      ...(typeof req.severity === 'string' && (SEVERITIES as readonly string[]).includes(req.severity)
+        ? { severity: req.severity as Severity }
+        : {}),
+      ...(str(req.requirement, 300) ? { requirement: str(req.requirement, 300)! } : {}),
+      ...(str(req.note, 600) ? { note: str(req.note, 600)! } : {}),
+    });
   }
-
-  if (Array.isArray(o.requirements)) {
-    const reqs: ScriptRequirement[] = [];
-    for (const r of o.requirements.slice(0, MAX_REQUIREMENTS)) {
-      if (!r || typeof r !== 'object') continue;
-      const req = r as Record<string, unknown>;
-      const id = str(req.id, 80);
-      if (!id) continue;
-      if (typeof req.verdict !== 'string' || !(VERDICTS as readonly string[]).includes(req.verdict)) continue;
-      reqs.push({
-        id,
-        verdict: req.verdict as RequirementVerdict,
-        ...(typeof req.severity === 'string' && (SEVERITIES as readonly string[]).includes(req.severity)
-          ? { severity: req.severity as Severity }
-          : {}),
-        ...(str(req.requirement, 300) ? { requirement: str(req.requirement, 300)! } : {}),
-        ...(str(req.note, 600) ? { note: str(req.note, 600)! } : {}),
-      });
-    }
-    if (reqs.length > 0) output.requirements = reqs;
-  }
-
-  return { ok: true, output };
+  return reqs.length > 0 ? reqs : undefined;
 }

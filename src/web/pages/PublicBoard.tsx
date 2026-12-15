@@ -20,16 +20,14 @@
  * `/public?show=failing` is a useful thing for an author to be sent.
  */
 import { useEffect, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
 
 import { StatusLegend } from '../components/StatusCell';
-import SubjectTable, { SubjectSummary } from '../components/SubjectTable';
+import SubjectTable, { SubjectSummary, SubjectToolbar, useSubjectFilters } from '../components/SubjectTable';
 import { EmptyState, Loading, Notice } from '../components/Ui';
 import { getPublicSubjects } from '../data/client';
 import { useAsync } from '../hooks/useAsync';
-import { num, plural, sectionLabel } from '../lib/format';
 import { applyShow, FRESH_DAYS, search, sortSubjects, tally } from '../lib/overview';
-import type { LegFilter, ShowFilter, SortKey } from '../types';
+import type { ShowFilter } from '../types';
 
 /** No `running`: this page carries no live overlay, so the filter could only ever match none. */
 const SHOW_OPTIONS: { value: ShowFilter; label: string }[] = [
@@ -43,26 +41,13 @@ const SHOW_OPTIONS: { value: ShowFilter; label: string }[] = [
 
 export default function PublicBoard() {
   const { data, error, loading } = useAsync(getPublicSubjects, []);
-  const [params, setParams] = useSearchParams();
+  const filters = useSubjectFilters();
 
   useEffect(() => {
     document.title = 'App conformance — Touchstone';
   }, []);
 
-  const q = params.get('q') ?? '';
-  const show = (params.get('show') as ShowFilter) ?? 'all';
-  const leg = (params.get('leg') as LegFilter) ?? 'any';
-  const sort = (params.get('sort') as SortKey) ?? 'risk';
-  const dir = (params.get('dir') as 'asc' | 'desc') ?? 'desc';
-
-  const set = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v == null || v === '' || v === 'all' || v === 'any') next.delete(k);
-      else next.set(k, v);
-    }
-    setParams(next, { replace: true });
-  };
+  const { q, show, leg, sort, dir, set, toggleShow } = filters;
 
   const subjects = useMemo(() => data ?? [], [data]);
   const t = useMemo(() => tally(subjects), [subjects]);
@@ -96,57 +81,19 @@ export default function PublicBoard() {
     );
   }
 
-  const toggleShow = (value: ShowFilter, forLeg: LegFilter) => {
-    const active = show === value && leg === forLeg;
-    set({ show: active ? null : value, leg: active ? null : forLeg });
-  };
-
   return (
     <div className="page page--wide">
       <SubjectSummary t={t} show={show} leg={leg} onPick={toggleShow} />
 
-      <div className="toolbar">
-        <label>
-          show
-          <select className="control" value={show} onChange={(e) => set({ show: e.target.value })}>
-            {SHOW_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>{o.label}</option>
-            ))}
-          </select>
-        </label>
-
-        <label>
-          in
-          {/* One option per column the table draws, from the same derived list the tallies
-              use — a platform with a column and no way to filter on it is a column you
-              cannot ask a question about. */}
-          <select className="control" value={leg} onChange={(e) => set({ leg: e.target.value })}>
-            <option value="any">{t.sections.length > 2 ? 'any section' : 'either section'}</option>
-            {t.sections.map((s) => (
-              <option key={s.id} value={s.id}>{`${sectionLabel(s.id).toLowerCase()} only`}</option>
-            ))}
-          </select>
-        </label>
-
-        <span className="search">
-          <span className="glyph" aria-hidden="true">⌕</span>
-          <input
-            className="control"
-            type="search"
-            placeholder="app, image, ref…"
-            value={q}
-            onChange={(e) => set({ q: e.target.value })}
-            aria-label="Search apps"
-          />
-        </span>
-
-        <span className="spacer" />
-        <span className="result-count">
-          {rows.length === subjects.length
-            ? plural(rows.length, 'app')
-            : `${num(rows.length)} of ${num(subjects.length)} apps`}
-        </span>
-      </div>
+      <SubjectToolbar
+        filters={filters}
+        options={SHOW_OPTIONS}
+        t={t}
+        shown={rows.length}
+        total={subjects.length}
+        noun="app"
+        placeholder="app, image, ref…"
+      />
 
       <div className="panel">
         {rows.length === 0 ? (

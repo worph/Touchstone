@@ -11,7 +11,7 @@
  * drawn stays here, once.
  */
 import { Fragment, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import type { Section, SubjectState } from '@shared/types';
 import StandardChip, { DelistedChip, VersionChip } from './StandardChip';
@@ -20,7 +20,7 @@ import { ReadingBadge } from './Reading';
 import { sectionLabel } from '../lib/format';
 import { provisionalSections, readingOf, readingSections, verdictSectionsOf } from '../lib/reading';
 import { legState, liveFor, type LegTally, type LiveRuns, type Tallies } from '../lib/overview';
-import { ageLabel, num } from '../lib/format';
+import { ageLabel, num, plural } from '../lib/format';
 import type { LegFilter, ShowFilter, SortKey } from '../types';
 
 export interface SubjectTableProps {
@@ -266,5 +266,100 @@ function Tally({
       <span className="n">{num(n)}</span>
       {label}
     </button>
+  );
+}
+
+/**
+ * The table's filter and sort, kept in the URL — so a link to `?show=failing` is a useful thing
+ * to send. Shared by both tables, so the board and the operator page read and write the same
+ * parameters the same way.
+ */
+export function useSubjectFilters() {
+  const [params, setParams] = useSearchParams();
+
+  const q = params.get('q') ?? '';
+  const show = (params.get('show') as ShowFilter) ?? 'all';
+  const leg = (params.get('leg') as LegFilter) ?? 'any';
+  const sort = (params.get('sort') as SortKey) ?? 'risk';
+  const dir = (params.get('dir') as 'asc' | 'desc') ?? 'desc';
+
+  const set = (patch: Record<string, string | null>) => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v == null || v === '' || v === 'all' || v === 'any') next.delete(k);
+      else next.set(k, v);
+    }
+    setParams(next, { replace: true });
+  };
+
+  const toggleShow = (value: ShowFilter, forLeg: LegFilter) => {
+    const active = show === value && leg === forLeg;
+    set({ show: active ? null : value, leg: active ? null : forLeg });
+  };
+
+  const clear = () => setParams(new URLSearchParams(), { replace: true });
+
+  return { q, show, leg, sort, dir, set, toggleShow, clear };
+}
+
+export type SubjectFilters = ReturnType<typeof useSubjectFilters>;
+
+export interface SubjectToolbarProps {
+  filters: SubjectFilters;
+  /** The `show` choices this page offers. */
+  options: { value: ShowFilter; label: string }[];
+  t: Tallies;
+  /** Rows after filtering, and before. */
+  shown: number;
+  total: number;
+  /** What a row is called on this page — `app` on the board, `subject` for the operator. */
+  noun: string;
+  placeholder: string;
+}
+
+/** The filter toolbar above the table: show, in, search, and how many rows that leaves. */
+export function SubjectToolbar({ filters, options, t, shown, total, noun, placeholder }: SubjectToolbarProps) {
+  const { q, show, leg, set } = filters;
+  return (
+    <div className="toolbar">
+      <label>
+        show
+        <select className="control" value={show} onChange={(e) => set({ show: e.target.value })}>
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
+      </label>
+
+      <label>
+        in
+        {/* One option per column the table draws, from the same derived list the tallies
+            use — a platform with a column and no way to filter on it is a column you
+            cannot ask a question about. */}
+        <select className="control" value={leg} onChange={(e) => set({ leg: e.target.value })}>
+          <option value="any">{t.sections.length > 2 ? 'any section' : 'either section'}</option>
+          {t.sections.map((s) => (
+            <option key={s.id} value={s.id}>{`${sectionLabel(s.id).toLowerCase()} only`}</option>
+          ))}
+        </select>
+      </label>
+
+      <span className="search">
+        <span className="glyph" aria-hidden="true">⌕</span>
+        <input
+          className="control"
+          type="search"
+          placeholder={placeholder}
+          value={q}
+          onChange={(e) => set({ q: e.target.value })}
+          aria-label={`Search ${noun}s`}
+        />
+      </span>
+
+      <span className="spacer" />
+      <span className="result-count">
+        {shown === total ? plural(shown, noun) : `${num(shown)} of ${num(total)} ${noun}s`}
+      </span>
+    </div>
   );
 }

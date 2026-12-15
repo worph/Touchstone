@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import type { Section } from '@shared/types';
-import MarkdownView, { MissingReport } from '../components/MarkdownView';
+import { ReportPane } from '../components/MarkdownView';
 import { EmptyState, Loading, Notice } from '../components/Ui';
 import { getReport, getSubject } from '../data/client';
 import { useAsync } from '../hooks/useAsync';
@@ -23,8 +23,7 @@ import RunCard from '../components/RunCard';
 import StandardChip, { DelistedChip, VersionChip } from '../components/StandardChip';
 import { ReadingPanel } from '../components/Reading';
 import { readingOf, readingSections } from '../lib/reading';
-import { num, stamp } from '../lib/format';
-import { download } from '../lib/download';
+import { num } from '../lib/format';
 import { hasFixWork } from '../lib/overview';
 import { useRunStatus } from '../data/runStatus';
 import { liveForSubject } from '../lib/run';
@@ -227,66 +226,17 @@ export default function SubjectDetail() {
           />
         </div>
       ) : (
-        <section className="panel pane" style={{ marginTop: 14 }}>
-          <div className="pane-head">
-            <span className="section-title">report</span>
-            {currentRec ? (
-              <span className="dim" style={{ fontSize: 11.5 }}>
-                {currentRec.meta.section} · {stamp(currentRec.meta.started_at)}
-              </span>
-            ) : null}
-            <span style={{ flex: 1 }} />
-
-            {/* One tab per section that has a report. Two today; the count is the archive's. */}
-            {reported.length > 1 ? (
-              <div className="seg">
-                {reported.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={currentLeg === id}
-                    onClick={() => setSelectedLeg(id)}
-                  >
-                    {id}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            <div className="seg">
-              <button type="button" aria-pressed={view === 'rendered'} onClick={() => setView('rendered')}>
-                rendered
-              </button>
-              <button type="button" aria-pressed={view === 'raw'} onClick={() => setView('raw')}>
-                raw
-              </button>
-            </div>
-
-            <button
-              className="btn"
-              type="button"
-              disabled={!report.data?.raw}
-              onClick={() => report.data && download(currentFile ?? 'report.md', report.data.raw)}
-            >
-              download
-            </button>
-          </div>
-
-          {report.loading ? (
-            <div className="pane-body"><Loading what="report" /></div>
-          ) : report.error ? (
-            <div className="pane-body">
-              <MissingReport path={currentRec?.path ?? `${name}/${currentFile ?? '?'}`} />
-            </div>
-          ) : (
-            <MarkdownView
-              html={report.data?.html}
-              raw={report.data?.raw}
-              view={view}
-              bodyRef={paneRef}
-            />
-          )}
-        </section>
+        <ReportPane
+          reported={reported}
+          current={currentLeg}
+          onPick={setSelectedLeg}
+          view={view}
+          onView={setView}
+          rec={currentRec}
+          report={report}
+          fallbackPath={`${name}/${currentFile ?? '?'}`}
+          bodyRef={paneRef}
+        />
       )}
     </div>
   );

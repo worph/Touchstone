@@ -12,6 +12,11 @@
  */
 import { useEffect, useLayoutEffect, useRef } from 'react';
 
+import type { AssayRecord, ReportResponse, Section } from '@shared/types';
+import { download } from '../lib/download';
+import { stamp } from '../lib/format';
+import { Loading } from './Ui';
+
 interface Props {
   html: string | null | undefined;
   raw?: string | null;
@@ -150,5 +155,93 @@ export function MissingReport({ path, onReassay }: { path: string; onReassay?: (
         Re-assay this subject
       </button>
     </div>
+  );
+}
+
+export interface ReportPaneProps {
+  /** The sections that have a report, in archive order — one tab each when there are two or more. */
+  reported: Section[];
+  current: Section | null;
+  onPick: (id: Section) => void;
+  view: 'rendered' | 'raw';
+  onView: (view: 'rendered' | 'raw') => void;
+  /** The record of the open section. */
+  rec: AssayRecord | null;
+  report: { data: ReportResponse | null; loading: boolean; error: Error | null };
+  /** Named in the missing-report state when the record carries no path. */
+  fallbackPath: string;
+  bodyRef?: React.RefObject<HTMLDivElement | null>;
+}
+
+/**
+ * The report pane — section tabs, the rendered/raw toggle, the download, and the body.
+ *
+ * One component for the subject page and the trial page, because a trial must read like the
+ * archive: two copies of this pane are two ways of showing a report.
+ */
+export function ReportPane({
+  reported, current, onPick, view, onView, rec, report, fallbackPath, bodyRef,
+}: ReportPaneProps) {
+  return (
+    <section className="panel pane" style={{ marginTop: 14 }}>
+      <div className="pane-head">
+        <span className="section-title">report</span>
+        {rec ? (
+          <span className="dim" style={{ fontSize: 11.5 }}>
+            {rec.meta.section} · {stamp(rec.meta.started_at)}
+          </span>
+        ) : null}
+        <span style={{ flex: 1 }} />
+
+        {/* One tab per section that has a report. Two today; the count is the archive's. */}
+        {reported.length > 1 ? (
+          <div className="seg">
+            {reported.map((id) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={current === id}
+                onClick={() => onPick(id)}
+              >
+                {id}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="seg">
+          <button type="button" aria-pressed={view === 'rendered'} onClick={() => onView('rendered')}>
+            rendered
+          </button>
+          <button type="button" aria-pressed={view === 'raw'} onClick={() => onView('raw')}>
+            raw
+          </button>
+        </div>
+
+        <button
+          className="btn"
+          type="button"
+          disabled={!report.data?.raw}
+          onClick={() => report.data && download(rec?.file ?? 'report.md', report.data.raw)}
+        >
+          download
+        </button>
+      </div>
+
+      {report.loading ? (
+        <div className="pane-body"><Loading what="report" /></div>
+      ) : report.error ? (
+        <div className="pane-body">
+          <MissingReport path={rec?.path ?? fallbackPath} />
+        </div>
+      ) : (
+        <MarkdownView
+          html={report.data?.html}
+          raw={report.data?.raw}
+          view={view}
+          bodyRef={bodyRef}
+        />
+      )}
+    </section>
   );
 }
