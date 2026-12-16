@@ -23,7 +23,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 
 import type { CandidateRow, PrMergeable, ProposalDetail, ProposalPr, ProposalSummary, WorkshopView } from '@shared/workshop';
 import { ErrorState, Loading, Notice } from '../components/Ui';
@@ -59,6 +59,17 @@ const STATE_WORD: Record<string, string> = {
 };
 
 const KIND_WORD = { fix: 'fix', currency: 'update', wish: 'add' } as const;
+
+/**
+ * The three long lists share one slot under State and In flight, which stay on top because
+ * they are what an operator acts on. The tab is in `?tab=` so a link can open one directly.
+ */
+const LIST_TABS = [
+  { id: 'candidates', label: 'Candidates' },
+  { id: 'wishlist', label: 'Wishlist' },
+  { id: 'history', label: 'History' },
+] as const;
+type ListTab = (typeof LIST_TABS)[number]['id'];
 
 /** Forgetting the last attempt is what makes a task eligible again — say that, not the mechanism. */
 const RETRY_TITLE =
@@ -125,6 +136,8 @@ function PushedChip({ p }: { p: ProposalSummary | ProposalDetail['proposal'] }) 
 
 export default function Workshop() {
   const { id } = useParams<{ id: string }>();
+  const [params, setParams] = useSearchParams();
+  const tab: ListTab = LIST_TABS.find((t) => t.id === params.get('tab'))?.id ?? 'candidates';
   const [nonce, setNonce] = useState(0);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   const view = useAsync(() => getWorkshop(), [nonce]);
@@ -293,10 +306,40 @@ export default function Workshop() {
         )}
       </section>
 
+      <div className="proto-tabs" role="tablist" style={{ marginTop: 24 }}>
+        {LIST_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            className="proto-tab"
+            aria-pressed={t.id === tab}
+            aria-selected={t.id === tab}
+            onClick={() =>
+              setParams(
+                (p) => {
+                  if (t.id === 'candidates') p.delete('tab');
+                  else p.set('tab', t.id);
+                  return p;
+                },
+                { replace: true },
+              )
+            }
+          >
+            {t.label}{' '}
+            <span className="act-count">
+              {t.id === 'candidates'
+                ? v.candidates.filter((c) => c.eligible).length
+                : t.id === 'wishlist'
+                  ? v.wishlist.length
+                  : done.length}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {tab === 'candidates' ? (
       <section className="act-section">
-        <h2 className="act-h">
-          Candidates <span className="act-count">{v.candidates.filter((c) => c.eligible).length}</span>
-        </h2>
         {v.candidates.length === 0 ? (
           <div className="act-quiet">Nothing to fix, update or add — or the workshop is not configured.</div>
         ) : (
@@ -313,11 +356,10 @@ export default function Workshop() {
           </div>
         ) : null}
       </section>
+      ) : null}
 
+      {tab === 'wishlist' ? (
       <section className="act-section">
-        <h2 className="act-h">
-          Wishlist <span className="act-count">{v.wishlist.length}</span>
-        </h2>
         {v.wishlist.length === 0 ? (
           <div className="act-quiet">
             No wishes. Add one file per app to <code>data/wishlist/</code> — see <code>_example.md</code> there.
@@ -347,17 +389,17 @@ export default function Workshop() {
           </div>
         )}
       </section>
+      ) : null}
 
+      {tab === 'history' ? (
       <section className="act-section">
-        <h2 className="act-h">
-          History <span className="act-count">{done.length}</span>
-        </h2>
         {done.length === 0 ? (
           <div className="act-quiet">No finished proposals yet.</div>
         ) : (
           <ProposalTable rows={done.slice(0, 50)} onAct={act} quotaAllowed={false} delivery={v.delivery} />
         )}
       </section>
+      ) : null}
     </div>
   );
 }
