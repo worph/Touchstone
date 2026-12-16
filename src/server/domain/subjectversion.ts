@@ -26,6 +26,13 @@ import { createHash } from 'node:crypto';
 
 const SEP = '+';
 
+/**
+ * Hex characters kept from the seed's sha256: a git sha1's length, so the seed half reads like
+ * the compose half. The marker is persisted (every assay's `subject_sha`, the workshop's
+ * `input_sha`), so changing this makes every app look changed and re-audits everything.
+ */
+const DIGEST_HEX = 40;
+
 /** One blob under the app's `seed/`, path relative to the app directory. */
 export interface SeedBlob {
   path: string;
@@ -38,7 +45,7 @@ export function appVersion(composeSha: string, seed: readonly SeedBlob[]): strin
     .map((b) => `${b.path} ${b.sha}`)
     .sort()
     .join('\n');
-  const digest = createHash('sha256').update(lines).digest('hex').slice(0, 40);
+  const digest = createHash('sha256').update(lines).digest('hex').slice(0, DIGEST_HEX);
   return `${composeSha}${SEP}${digest}`;
 }
 
