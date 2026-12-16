@@ -266,7 +266,7 @@ stored state is the **memory** in §5.3.
 
 `input_sha` is **what the task was about** when it was tried:
 - for `fix`, the app version (compose blob sha + seed digest) plus the standard-in-force hashes;
-- for `currency`, the app version plus the upstream tag the reading named;
+- for `currency`, the app version plus a hash of the currency reading's rows;
 
   A memory written before 2026-12-16 hashed the bare compose sha and is still matched against
   that form, so widening the version did not re-eligible every remembered task;

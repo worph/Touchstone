@@ -873,7 +873,9 @@ fast-forwarding the store's branch (docs/auto-app-pr.md §14).
   refreshes it at most once a minute, in the background; the chip's tooltip says when it was
   checked. The same chip is on `/workshop/:id`'s pull-request line.
 - **Candidates** — what it would pick next, eligible first, each ineligible one with its
-  reasons. **Propose** queues one now; **Clear** forgets a parked attempt.
+  reasons. **Propose** queues one now; **Retry** forgets a parked attempt so it becomes
+  eligible again. Candidates, Wishlist and History are tabs under State and In flight,
+  linkable with `?tab=candidates|wishlist|history`.
 - **Wishlist** — one row per `data/wishlist/*.md`, with what is wrong with the file or what
   became of its last attempt. The page never writes a wish.
 - **History** — finished proposals, with the reason a failed one stopped. A pushed one links
