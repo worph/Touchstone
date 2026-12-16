@@ -23,6 +23,7 @@ import type {
 } from '../../shared/workshop.js';
 import { assertOwnRef } from '../services/github.js';
 import { isAppDirName } from '../store/trials.js';
+import { composeHalf, isLegacyVersion } from './subjectversion.js';
 
 export const DAY_MS = 86_400_000;
 
@@ -303,7 +304,7 @@ export interface CandidateInput {
   scoring: ReadonlySet<string>;
   /** The reading section that measures image currency, when there is one. */
   currencySection?: string;
-  /** Compose blob sha per subject. */
+  /** The app version per subject — compose blob sha plus seed digest (`domain/subjectversion.ts`). */
   versions: Record<string, string | undefined>;
   /** The scoring rubrics' hashes now, sorted into the fix input. */
   standardShas: readonly string[];
@@ -329,9 +330,12 @@ export function candidates(input: CandidateInput): CandidateRow[] {
   const rows: CandidateRow[] = [];
   const sortedStandards = [...input.standardShas].sort().join(',');
 
-  const common = (key: string, app: string, inputSha: string, reasons: string[]): void => {
+  // `legacySha` is the same input hashed with the bare compose sha, which is what every task
+  // remembered before 2026-12-16 was keyed by. Without it, widening the version to cover
+  // `seed/` would re-eligible every remembered task at once (`domain/subjectversion.ts`).
+  const common = (key: string, app: string, inputSha: string, reasons: string[], legacySha?: string): void => {
     const mem = input.memory[key];
-    if (mem && mem.input_sha === inputSha) {
+    if (mem && (mem.input_sha === inputSha || (legacySha !== undefined && mem.input_sha === legacySha))) {
       if (!mem.retry_after) {
         reasons.push(`tried ${mem.last_attempt_at.slice(0, 10)} — ${mem.outcome.replace(/_/g, ' ')}; waits for the input to change`);
       } else if (!input.now || Date.parse(mem.retry_after) > input.now.getTime()) {
@@ -355,16 +359,18 @@ export function candidates(input: CandidateInput): CandidateRow[] {
         return r?.meta.status === 'done' && r.meta.verdict === 'compliant';
       });
     const version = input.versions[s.name] ?? '';
+    const legacy = version === '' || isLegacyVersion(version) ? undefined : composeHalf(version);
 
     // fix
     if (nonCompliant.length > 0) {
       const key = taskKey('fix', s.name);
       const inputSha = sha256(`${version}|${sortedStandards}`);
+      const legacySha = legacy === undefined ? undefined : sha256(`${legacy}|${sortedStandards}`);
       const reasons: string[] = [];
       if (s.delisted) reasons.push('delisted');
       if (s.standard !== 'current') reasons.push('verdict is not under the standard in force — audit first');
       if (s.subject_version === 'changed') reasons.push('the app changed since its verdict — audit first');
-      common(key, app, inputSha, reasons);
+      common(key, app, inputSha, reasons, legacySha);
       const findings = findingsOf(s.sections, input.scoring);
       const critical = findings.filter((f) => f.severity === 'critical').length;
       rows.push({
@@ -389,10 +395,11 @@ export function candidates(input: CandidateInput): CandidateRow[] {
       if (!c.behind) continue;
       const key = taskKey('currency', s.name);
       const inputSha = sha256(`${version}|${c.rowsSha}`);
+      const legacySha = legacy === undefined ? undefined : sha256(`${legacy}|${c.rowsSha}`);
       const reasons: string[] = [];
       if (s.delisted) reasons.push('delisted');
       if (s.subject_version === 'changed') reasons.push('the app changed since its reading — audit first');
-      common(key, app, inputSha, reasons);
+      common(key, app, inputSha, reasons, legacySha);
       rows.push({
         task_key: key,
         kind: 'currency',

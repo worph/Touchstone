@@ -179,9 +179,9 @@ export interface AssayMeta {
    * app came from (`subject_ref`) but not the version, so a verdict about a compose that has
    * since been rewritten is indistinguishable from a current one.
    *
-   * A git blob **sha1**, GitHub's own identity for those bytes, and only ever compared
-   * against another of the same kind — hence not `_sha256`, which would be a lie about what
-   * it is. Absent on anything written before 2026-08-25, and on an app whose store offers no
+   * Since 2026-12-16 `<compose blob sha1>+<seed digest>` (`domain/subjectversion.ts`); before
+   * that the bare compose blob sha1, which is why it is compared with `sameVersion` and never
+   * `===`. Absent on anything written before 2026-08-25, and on an app whose store offers no
    * compose at that path.
    */
   subject_sha?: string;

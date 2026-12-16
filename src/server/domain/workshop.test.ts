@@ -177,6 +177,26 @@ describe('candidates', () => {
     expect(moved.eligible).toBe(true);
   });
 
+  /**
+   * Tasks remembered before 2026-12-16 were keyed by the bare compose sha. Widening the
+   * version to cover `seed/` must not re-eligible all of them at once — only a real change.
+   */
+  it('still recognises a task remembered against the bare compose sha', () => {
+    const legacy = candidates({ ...base, subjects: [broken], versions: { 'yundera~Broken': 'c1' } })[0]!;
+    const memory = { [legacy.task_key]: { input_sha: legacy.input_sha, attempts: 1, last_attempt_at: NOW.toISOString(), outcome: 'cannot' as const } };
+    const now = candidates({ ...base, subjects: [broken], memory, versions: { 'yundera~Broken': 'c1+seed' } })[0]!;
+    expect(now.eligible).toBe(false);
+    const composeMoved = candidates({ ...base, subjects: [broken], memory, versions: { 'yundera~Broken': 'c2+seed' } })[0]!;
+    expect(composeMoved.eligible).toBe(true);
+  });
+
+  it('unparks a task when only the seed moved', () => {
+    const first = candidates({ ...base, subjects: [broken], versions: { 'yundera~Broken': 'c1+seed1' } })[0]!;
+    const memory = { [first.task_key]: { input_sha: first.input_sha, attempts: 1, last_attempt_at: NOW.toISOString(), outcome: 'cannot' as const } };
+    expect(candidates({ ...base, subjects: [broken], memory, versions: { 'yundera~Broken': 'c1+seed1' } })[0]!.eligible).toBe(false);
+    expect(candidates({ ...base, subjects: [broken], memory, versions: { 'yundera~Broken': 'c1+seed2' } })[0]!.eligible).toBe(true);
+  });
+
   it('a no-submission memory cools off, then the task is offered again on the same input', () => {
     const first = candidates({ ...base, subjects: [broken] })[0]!;
     const memory = {

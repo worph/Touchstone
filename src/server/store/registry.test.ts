@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { EventLog } from '../services/events.js';
 import { DEFAULT_APPS, SubjectRegistry } from './registry.js';
+import { appVersion, composeHalf } from '../domain/subjectversion.js';
 import type { OriginEntry } from './config.js';
 
 const YUNDERA: OriginEntry = { id: 'yundera', repo: 'Yundera/AppStore', ref: 'main', apps_path: 'Apps' };
@@ -282,8 +283,8 @@ describe('what version of each app the store offers', () => {
     const reg = make([YUNDERA], { 'Yundera/AppStore': ['Ntfy', 'Caddy'] }, { Ntfy: 'aaa', Caddy: 'bbb' });
     await reg.refresh();
 
-    expect(reg.versions()).toEqual({ 'yundera~Ntfy': 'aaa', 'yundera~Caddy': 'bbb' });
-    expect(reg.versionOf('yundera~Ntfy')).toBe('aaa');
+    expect(reg.versions()).toEqual({ 'yundera~Ntfy': appVersion('aaa', []), 'yundera~Caddy': appVersion('bbb', []) });
+    expect(composeHalf(reg.versionOf('yundera~Ntfy')!)).toBe('aaa');
   });
 
   it('keeps stores apart, as the app lists are', async () => {
@@ -309,7 +310,7 @@ describe('what version of each app the store offers', () => {
 
     const reloaded = new SubjectRegistry({ stateDir: dir, events, origins: [YUNDERA] });
     await reloaded.load();
-    expect(reloaded.versionOf('yundera~Ntfy')).toBe('aaa');
+    expect(reloaded.versionOf('yundera~Ntfy')).toBe(appVersion('aaa', []));
   });
 
   /**
@@ -329,7 +330,7 @@ describe('what version of each app the store offers', () => {
     globalThis.fetch = realFetch;
 
     expect(reg.reachable('yundera')).toBe(true);
-    expect(reg.versionOf('yundera~Ntfy')).toBe('aaa');
+    expect(reg.versionOf('yundera~Ntfy')).toBe(appVersion('aaa', []));
   });
 
   /**
@@ -377,6 +378,72 @@ describe('what version of each app the store offers', () => {
     await reg.refresh();
     globalThis.fetch = realFetch;
 
-    expect(reg.versions()).toEqual({ 'yundera~Ntfy': 'aaa' });
+    expect(reg.versions()).toEqual({ 'yundera~Ntfy': appVersion('aaa', []) });
+  });
+
+  /** One tree, given straight to the registry: Ntfy's compose, plus whatever else is listed. */
+  async function versionsOf(entries: { path: string; sha: string; type?: string }[]): Promise<Record<string, string>> {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        String(url).includes('/git/trees/')
+          ? { truncated: false, tree: entries.map((e) => ({ type: 'blob', ...e })) }
+          : [{ type: 'dir', name: 'Ntfy' }],
+    })) as unknown as typeof fetch;
+    const reg = new SubjectRegistry({ stateDir: dir, events, origins: [YUNDERA] });
+    await reg.refresh();
+    globalThis.fetch = realFetch;
+    return reg.versions();
+  }
+
+  /**
+   * LazyLibrarian, 2026-12-11: the fix for its only finding was a line in
+   * `seed/config/config.ini`, the compose never moved, and the app kept the finding for the
+   * whole freshness window because nothing said it had changed.
+   */
+  it('moves when a seed file changes and the compose does not', async () => {
+    const before = await versionsOf([
+      { path: 'Apps/Ntfy/docker-compose.yml', sha: 'aaa' },
+      { path: 'Apps/Ntfy/seed/config/config.ini', sha: 's1' },
+    ]);
+    const after = await versionsOf([
+      { path: 'Apps/Ntfy/docker-compose.yml', sha: 'aaa' },
+      { path: 'Apps/Ntfy/seed/config/config.ini', sha: 's2' },
+    ]);
+    expect(before['yundera~Ntfy']).not.toBe(after['yundera~Ntfy']);
+    expect(composeHalf(after['yundera~Ntfy']!)).toBe('aaa');
+  });
+
+  it('moves when a seed directory appears', async () => {
+    const before = await versionsOf([{ path: 'Apps/Ntfy/docker-compose.yml', sha: 'aaa' }]);
+    const after = await versionsOf([
+      { path: 'Apps/Ntfy/docker-compose.yml', sha: 'aaa' },
+      { path: 'Apps/Ntfy/seed/x.conf', sha: 's1' },
+    ]);
+    expect(before['yundera~Ntfy']).not.toBe(after['yundera~Ntfy']);
+  });
+
+  /** A screenshot refresh must not re-audit the app — the reason the directory sha was never used. */
+  it('does not move for an icon, a screenshot or the rationale', async () => {
+    const before = await versionsOf([{ path: 'Apps/Ntfy/docker-compose.yml', sha: 'aaa' }]);
+    const after = await versionsOf([
+      { path: 'Apps/Ntfy/docker-compose.yml', sha: 'aaa' },
+      { path: 'Apps/Ntfy/icon.png', sha: 'i1' },
+      { path: 'Apps/Ntfy/screenshot-1.png', sha: 'p1' },
+      { path: 'Apps/Ntfy/rationale.md', sha: 'r1' },
+      { path: 'Apps/Ntfy/extras/seed/x.conf', sha: 'nested' },
+    ]);
+    expect(after).toEqual(before);
+  });
+
+  it('keeps one app’s seed out of another’s version', async () => {
+    const before = await versionsOf([{ path: 'Apps/Ntfy/docker-compose.yml', sha: 'aaa' }]);
+    const after = await versionsOf([
+      { path: 'Apps/Ntfy/docker-compose.yml', sha: 'aaa' },
+      { path: 'Apps/Caddy/seed/Caddyfile', sha: 'c1' },
+    ]);
+    expect(after).toEqual(before);
   });
 });

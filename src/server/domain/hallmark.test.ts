@@ -392,6 +392,22 @@ describe('the version of the app a verdict was reached about', () => {
     expect(state.subject_version).toBe('current');
   });
 
+  it('stays current when a pre-seed verdict meets the new marker for the same compose', () => {
+    const { state } = subjectHallmark(APP, [judgedAgainst('aaa')], {
+      now: NOW,
+      versions: { [APP]: 'aaa+seeddigest' },
+    });
+    expect(state.subject_version).toBe('current');
+  });
+
+  it('is changed when only the seed has moved since', () => {
+    const { state } = subjectHallmark(APP, [judgedAgainst('aaa+seed1')], {
+      now: NOW,
+      versions: { [APP]: 'aaa+seed2' },
+    });
+    expect(state.subject_version).toBe('changed');
+  });
+
   it('is changed when the compose has moved since', () => {
     const { state } = subjectHallmark(APP, [judgedAgainst('aaa')], {
       now: NOW,

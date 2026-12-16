@@ -103,7 +103,7 @@ Legend — ✅ covered · ◑ partial · ⬜ not started · ✂ deliberately dro
 | B8 | Single-flight | one in-progress app at a time | ✅ one claim, and it is what blocks the next tick |
 | B9 | Re-derive the backlog every tick — **no queue** | by construction | ✅ for the backlog, by construction. ➕ since 2026-09-01 there *is* a queue, of what an operator **asked for** — and its audit half is still derived, from `flagged_at` against the last attempt, so the property this row protects is intact. Its trial half is stored, deliberately: a trial has no attempt record to spend a timestamp against |
 | B10 | **Re-eligible when the standard moves** | — (n8n has no notion of a rubric revision) | ➕ a subject not *attempted* since the last recorded edit to a scoring rubric is eligible regardless of `FRESH_DAYS`. Like D7, a Touchstone-only rule, and the second place a shadow diff is expected to differ — the tick says `· standard revised <date>` when it fires |
-| B11 | **Re-eligible when the app changes** | — (n8n audits on a calendar alone) | ➕ a subject whose `docker-compose.yml` blob sha differs from the one its last attempt recorded is eligible regardless of `FRESH_DAYS`. The tick says `· app changed in the store` |
+| B11 | **Re-eligible when the app changes** | — (n8n audits on a calendar alone) | ➕ a subject whose `docker-compose.yml` blob sha — or, since 2026-12-16, any file under its `seed/` — differs from what its last attempt recorded is eligible regardless of `FRESH_DAYS`. The tick says `· app changed in the store` |
 | B12 | `FRESH_DAYS` | 7 | ⚠️ **14** since 2026-08-25. B10, B11 and B13 catch the changes that matter, so the calendar is the backstop rather than the trigger and does not need to run as hot. Also a runtime control now, so `config.yaml` is only the default |
 | B13 | **Re-eligible when an operator asks** | — (n8n's only manual verb is a forced run, which dispatches immediately) | ➕ a subject flagged since its last attempt is eligible regardless of `FRESH_DAYS`. The third of these and the only one that is not about the world changing: it is the answer to an app kept out of the backlog by a *sibling* section's completion while the section that matters keeps blocking, which B10 and B11 cannot see and no automatic rule may fix — one that made `blocked` eligible would re-pick that app every cooldown until the bench came back. A timestamp, spent by the next attempt, so one flag buys one look. The tick says `· flagged for re-audit` |
 
@@ -472,8 +472,11 @@ something that re-measures itself for free on the next run.
 **And the subject can move too (row B11, 2026-08-25).** The rubric rule fires when the
 *question* changes; this one fires when the *app* does — a verdict about a compose that has since
 been rewritten is a verdict about a different app. Identity is the git blob sha of
-`Apps/<App>/docker-compose.yml` at the origin's ref, recorded on every assay as
-`subject_sha` and compared against what the store offers now.
+`Apps/<App>/docker-compose.yml` at the origin's ref — since 2026-12-16 plus a digest over the
+blobs under `Apps/<App>/seed/`, the files the bench installs beside it — recorded on every
+assay as `subject_sha` and compared against what the store offers now with `sameVersion`
+(`domain/subjectversion.ts`). A sha recorded before the seed digest existed is compared
+against the compose half only, so widening the identity re-eligibled nobody by itself.
 
 Three things about it are load-bearing:
 

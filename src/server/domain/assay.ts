@@ -167,7 +167,7 @@ export function blockedSectionAssay(input: {
   finishedAt: string;
   subjectRef?: string;
   /**
-   * The git blob sha of the app's compose at the audited ref — `AssayMeta.subject_sha`.
+   * The app's version at the audited ref (compose sha + seed digest) — `AssayMeta.subject_sha`.
    * Absent when the store offered none, which reads as "no version to compare".
    */
   subjectSha?: string;
@@ -291,7 +291,7 @@ export interface AgentAssayInput {
   phases?: RecordedPhase[];
   subjectRef?: string;
   /**
-   * The git blob sha of the app's compose at the audited ref — `AssayMeta.subject_sha`.
+   * The app's version at the audited ref (compose sha + seed digest) — `AssayMeta.subject_sha`.
    * Absent when the store offered none, which reads as "no version to compare".
    */
   subjectSha?: string;

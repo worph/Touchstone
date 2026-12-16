@@ -495,6 +495,23 @@ describe('when the app changes in the store', () => {
     expect(d.reason).toContain('backlog empty');
   });
 
+  /**
+   * Assays written before 2026-12-16 recorded the bare compose sha. Against today's
+   * `<compose>+<seed>` marker only the compose half can be compared, or every app in the
+   * archive would read as changed on the first refresh.
+   */
+  it('compares a pre-seed record against the compose half only', () => {
+    const same = decide(changed({ currentVersion: { Alpha: 'sha-old+seed1' }, auditedVersion: { Alpha: 'sha-old' } }));
+    expect(same.action).toBe('idle');
+    const moved = decide(changed({ currentVersion: { Alpha: 'sha-new+seed1' }, auditedVersion: { Alpha: 'sha-old' } }));
+    expect(moved.action).toBe('audit');
+  });
+
+  it('makes a subject eligible when only its seed moved', () => {
+    const d = decide(changed({ currentVersion: { Alpha: 'sha-old+seed2' }, auditedVersion: { Alpha: 'sha-old+seed1' } }));
+    expect(d.action).toBe('audit');
+  });
+
   it('does nothing at all when versions are not being tracked', () => {
     const d = decide(changed({ currentVersion: undefined, auditedVersion: undefined }));
     expect(d.action).toBe('idle');

@@ -372,13 +372,18 @@ because its data access was smeared through two 200-line n8n Code nodes.
   dispatching: auditing against a store we cannot read would error and burn the subject's try
   for an infra condition, which invariant 3 forbids.
   It also carries **what version of each app the store offers** — the git blob sha of
-  `<apps_path>/<App>/docker-compose.yml` — from **one** `git/trees/{ref}?recursive=1` call per
+  `<apps_path>/<App>/docker-compose.yml` plus a digest over the blobs under its `seed/`
+  (`domain/subjectversion.ts`, since 2026-12-16: a fix made only in `seed/` used to leave the
+  finding on the board for the whole freshness window) — from **one** `git/trees/{ref}?recursive=1` call per
   origin per refresh. Not `commits?path=` per app: that is 69 requests against a 60-an-hour
   unauthenticated ceiling shared with `services/storedoc.ts`, and an origin driven unreachable
   stops the runner dispatching, so the naive version would break auditing rather than sharpen
   it. Not the app **directory**'s sha either, though the contents listing already carries it
   free — a directory is the compose plus ~3 MB of icon and screenshots, so a screenshot refresh
-  would re-audit the app. The tree fetch runs *after* the app list and cannot fail the refresh:
+  would re-audit the app; icon, screenshots and `rationale.md` still move nothing. Compare
+  versions with `sameVersion`, never `===`: an assay written before 2026-12-16 recorded the bare
+  compose sha, and is compared against the compose half only, so the change did not make the
+  whole archive eligible at once. The tree fetch runs *after* the app list and cannot fail the refresh:
   the list is what gates dispatch, and a version lookup is not allowed to stop an audit.
   It also answers **which archived subjects the store has stopped offering** — `delisted()`,
   gated on `reachable()` so an outage delists nobody, and subtracted from `list()` so a

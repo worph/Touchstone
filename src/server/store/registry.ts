@@ -27,6 +27,7 @@ import { DEFAULT_ORIGIN, splitSubjectKey, subjectKey, type SubjectKey } from '..
 import type { OriginEntry } from './config.js';
 import { readJson, writeJsonAtomic } from './state.js';
 import type { EventLog } from '../services/events.js';
+import { appVersion, type SeedBlob } from '../domain/subjectversion.js';
 
 export const GITHUB_APPS_URL = 'https://api.github.com/repos/Yundera/AppStore/contents/Apps';
 
@@ -86,6 +87,14 @@ export function treeUrlFor(origin: { repo: string; ref: string }): string {
 export const SUBJECT_FILE = 'docker-compose.yml';
 
 /**
+ * The one directory beside the compose whose bytes also decide whether an app has changed:
+ * what Maison copies into the app's folders on first start, and therefore what the bench
+ * installs. Everything else in the app directory (icon, screenshots, rationale) is still
+ * ignored, for the reason above. See `domain/subjectversion.ts`.
+ */
+export const SEED_DIR = 'seed';
+
+/**
  * n8n's cold-start list, verbatim as of 2026-08-19. Deliberately not sorted or tidied: it is
  * a copy of what the other system falls back to, and a difference here is a difference in
  * what the two systems audit.
@@ -115,7 +124,9 @@ interface OriginState {
   /** The last fetch failed. Reported per store, and what gates dispatching to it. */
   failed?: string;
   /**
-   * App name → the git blob sha of its `docker-compose.yml` at this origin's ref.
+   * App name → its version at this origin's ref: the git blob sha of its `docker-compose.yml`
+   * plus a digest over its `seed/` files (`domain/subjectversion.ts`). Bare compose shas
+   * persisted before 2026-12-16 are replaced at the next refresh.
    *
    * Best-effort and **separate from `failed`**: the app list is what gates dispatch, so a
    * tree fetch that fails must not make the store unreachable. It keeps whatever it had,
@@ -385,7 +396,7 @@ export class SubjectRegistry {
   }
 
   /**
-   * One request: every app's `docker-compose.yml` blob sha at this origin's ref.
+   * One request: every app's version — compose blob sha plus seed digest — at this origin's ref.
    *
    * Returns `undefined` on any doubt — a failed request, a truncated tree, a shape that is
    * not the tree API's — and the caller then keeps whatever it had. Never throws: this runs
@@ -412,17 +423,26 @@ export class SubjectRegistry {
 
       const prefix = `${origin.apps_path.replace(/^\/+|\/+$/g, '')}/`;
       const suffix = `/${SUBJECT_FILE}`;
-      const out: Record<string, string> = {};
+      const compose: Record<string, string> = {};
+      const seeds: Record<string, SeedBlob[]> = {};
       for (const entry of tree as { path?: unknown; type?: unknown; sha?: unknown }[]) {
         if (entry?.type !== 'blob') continue;
         const p = typeof entry.path === 'string' ? entry.path : '';
-        if (!p.startsWith(prefix) || !p.endsWith(suffix)) continue;
+        if (!p.startsWith(prefix)) continue;
+        if (typeof entry.sha !== 'string' || entry.sha === '') continue;
+        const rest = p.slice(prefix.length);
+        const slash = rest.indexOf('/');
+        if (slash <= 0) continue;
+        const name = rest.slice(0, slash);
+        const inApp = rest.slice(slash + 1);
         // Exactly `<apps_path>/<App>/docker-compose.yml` — not one nested deeper, which would
         // key the app to a file the audit never reads.
-        const name = p.slice(prefix.length, p.length - suffix.length);
-        if (name === '' || name.includes('/')) continue;
-        if (typeof entry.sha === 'string' && entry.sha !== '') out[name] = entry.sha;
+        if (`/${inApp}` === suffix) compose[name] = entry.sha;
+        else if (inApp.startsWith(`${SEED_DIR}/`)) (seeds[name] ??= []).push({ path: inApp, sha: entry.sha });
       }
+      // An app with seed files and no compose has nothing to audit and gets no version.
+      const out: Record<string, string> = {};
+      for (const [name, sha] of Object.entries(compose)) out[name] = appVersion(sha, seeds[name] ?? []);
       return out;
     } catch (err) {
       this.opts.events?.log({
@@ -440,8 +460,8 @@ export class SubjectRegistry {
   /**
    * The version of every app the stores currently offer, as `<origin>~<name>` keys.
    *
-   * A git **blob sha1**, not a sha256 — it is GitHub's identity for those bytes, and the only
-   * thing it is ever compared against is another one of the same kind. An app with no entry is
+   * `<compose blob sha>+<seed digest>` — compare with `sameVersion`, never `===`, because
+   * assays written before 2026-12-16 recorded the bare compose sha. An app with no entry is
    * absent rather than empty-string: "we do not know" and "it changed" must not collapse.
    */
   versions(): Record<string, string> {

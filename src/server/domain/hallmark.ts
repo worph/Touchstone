@@ -16,6 +16,7 @@
 
 import { asSubjectKey, splitSubjectKey, type SubjectKey } from '../../shared/subject.js';
 import { DEFAULT_TARGET } from '../../shared/target.js';
+import { sameVersion } from './subjectversion.js';
 import type {
   AssayMeta,
   AssayRecord,
@@ -220,7 +221,7 @@ function versionOfOne(done: AssayRecord, offered: string | undefined): SubjectVe
   const raw = done.meta.subject_sha;
   const had = raw === undefined || raw === null ? '' : String(raw);
   if (had === '' || !offered) return 'unknown';
-  return had === offered ? 'current' : 'changed';
+  return sameVersion(had, offered) ? 'current' : 'changed';
 }
 
 /** Worst wins: one section judged by an older rubric qualifies the whole row. */

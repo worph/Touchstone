@@ -69,7 +69,7 @@ of the hallmark:
 1. **Validation is a trial, never an assay.** A proposal's verdicts are written under
    `data/trials/`, which the report index never reads. **Nothing the workshop does can move a
    hallmark.** A hallmark moves the normal way: a person merges the PR, the store offers the new
-   compose (its blob sha changes), `subjectChanged` makes the app eligible again, and the
+   compose or seed files (its version changes), `subjectChanged` makes the app eligible again, and the
    ordinary loop audits it.
 2. **The author cannot call the gate.** The authoring session's MCP surface (§6) has no
    `validate`, no `run_trial` and no `record_result`. It ends with `submit`, and Touchstone then
@@ -265,8 +265,11 @@ stored state is the **memory** in §5.3.
 ```
 
 `input_sha` is **what the task was about** when it was tried:
-- for `fix`, the compose blob sha plus the standard-in-force hashes;
-- for `currency`, the compose blob sha plus the upstream tag the reading named;
+- for `fix`, the app version (compose blob sha + seed digest) plus the standard-in-force hashes;
+- for `currency`, the app version plus the upstream tag the reading named;
+
+  A memory written before 2026-12-16 hashed the bare compose sha and is still matched against
+  that form, so widening the version did not re-eligible every remembered task;
 - for `wish`, the sha256 of the wish file.
 
 Rules:

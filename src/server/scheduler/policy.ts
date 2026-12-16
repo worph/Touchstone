@@ -38,6 +38,7 @@
  */
 
 import type { Leg } from '../../shared/types.js';
+import { sameVersion } from '../domain/subjectversion.js';
 import { DEFAULT_TARGET } from '../../shared/target.js';
 import type {
   Dispatch,
@@ -314,7 +315,9 @@ function subjectChanged(input: PolicyInput, subject: string, line: LineKey): boo
   const now = input.currentVersion?.[subject];
   const then = input.auditedVersion?.[subject]?.[line];
   if (!now || !then) return false;
-  return now !== then;
+  // Not `!==`: a sha recorded before 2026-12-16 is the bare compose sha, and only the
+  // compose half of today's marker can be compared with it (`domain/subjectversion.ts`).
+  return !sameVersion(then, now);
 }
 
 /**
