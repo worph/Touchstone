@@ -18,7 +18,7 @@
  * - **A push is not reviewed.** The button says where it goes and asks first, and Revert is
  *   beside every push so undoing one is as cheap as making it.
  * - **Memory is not a queue.** A task the workshop tried and gave up on waits for its input
- *   to change — the app, the standard, the wish file — and Clear is how a person says "try
+ *   to change — the app, the standard, the wish file — and Retry is how a person says "try
  *   again anyway".
  */
 
