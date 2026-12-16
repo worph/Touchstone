@@ -798,3 +798,38 @@ describe('pull-request delivery never moves a branch', () => {
     await expect(workshop.revert(id, 'operator')).rejects.toThrow(/not pushed/);
   });
 });
+
+describe('a wish for an app a store withdrew', () => {
+  it('reads as delisted, not offered, in the view and in the candidates', async () => {
+    const wish = (name: string) => ({ file: `${name.toLowerCase()}.md`, name, image: `${name.toLowerCase()}:1`, body: '', sha256: SHA(name[0]!.toLowerCase()) });
+    const wishes = [wish('Gone'), wish('X'), wish('New')];
+    workshop = await build(
+      {},
+      {
+        // X is listed today and also known to the archive as delisted: being offered wins.
+        registry: {
+          list: () => [asSubjectKey('yundera~X')],
+          delisted: () => [asSubjectKey('yundera~Gone'), asSubjectKey('yundera~X')],
+          versions: () => ({ 'yundera~X': 'v1' }),
+          versionOf: () => 'v1',
+        },
+        wishlist: { list: async () => wishes, get: async () => null } as never,
+      },
+    );
+
+    const v = await workshop.view();
+    expect(Object.fromEntries(v.wishlist.map((w) => [w.name, { offered: w.offered, delisted: w.delisted }]))).toEqual({
+      Gone: { offered: false, delisted: true },
+      X: { offered: true, delisted: false },
+      New: { offered: false, delisted: false },
+    });
+
+    const rows = (await workshop.candidates()).filter((r) => r.kind === 'wish');
+    const gone = rows.find((r) => r.app === 'Gone')!;
+    expect(gone.eligible).toBe(false);
+    expect(gone.reasons.join()).toContain('was delisted');
+    expect(gone.reasons.join()).not.toContain('already offers');
+    expect(rows.find((r) => r.app === 'X')!.reasons.join()).toContain('already offers');
+    expect(rows.find((r) => r.app === 'New')!.eligible).toBe(true);
+  });
+});
