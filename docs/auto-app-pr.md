@@ -346,7 +346,7 @@ the session is live. Tools:
 | `read_store_file` | `storedoc.ts`: `CONTRIBUTING.md`, other apps as examples |
 | `stage` | zips the working copy, serves it at a fresh trialstore URL, and returns that URL plus the leased bench's host, so the agent can install it on the bench through the browser it already holds |
 | `submit(summary)` | ends the session and hands the working copy to validation. `summary` becomes the "what changed and why" section of the PR body |
-| `cannot(reason)` | ends the session with an honest statement that this cannot be done in a listing (the upstream image has no authentication, needs privileged mode, has no amd64+arm64 build, …). The task is parked with the reason shown, and it is a **legitimate outcome, not a failure** |
+| `cannot(reason)` | ends the session with an honest statement that this cannot be done in a listing (the upstream image has no authentication, needs privileged mode, …). A single-architecture image is **not** one: the store asks only that `architectures` name exactly what the images publish. The task is parked with the reason shown, and it is a **legitimate outcome, not a failure** |
 
 The agent's prompt is assembled from:
 - the kind's brief: the fix brief (`fixreport.ts`), the currency reading's row, or the wish file;
