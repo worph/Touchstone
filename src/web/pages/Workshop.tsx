@@ -60,6 +60,34 @@ const STATE_WORD: Record<string, string> = {
 
 const KIND_WORD = { fix: 'fix', currency: 'update', wish: 'add' } as const;
 
+/** Forgetting the last attempt is what makes a task eligible again — say that, not the mechanism. */
+const RETRY_TITLE =
+  'Forget the last attempt, so this becomes eligible again and is picked up like any other candidate. ' +
+  'It costs another authoring round; if nothing has changed, it will likely end the same way.';
+
+/**
+ * The first sentence of an outcome reason, the rest folded away. A `cannot` reason is the
+ * author's whole write-up — registry evidence, what it tried, what would unblock it — and
+ * printed inline it buries the list it sits in.
+ */
+function firstSentence(text: string): string {
+  const flat = text.trim();
+  const m = /^[\s\S]*?[.!?](?=\s|$)/.exec(flat);
+  const head = (m ? m[0] : flat).split('\n')[0]!.trim();
+  return head.length > 240 ? `${head.slice(0, 240).trimEnd()}…` : head;
+}
+
+function Reason({ text }: { text: string }) {
+  const head = firstSentence(text);
+  if (head === text.trim()) return <>{head}</>;
+  return (
+    <details className="ws-reason">
+      <summary>{head}</summary>
+      <div className="ws-reason-body">{text.trim()}</div>
+    </details>
+  );
+}
+
 type Delivery = WorkshopView['delivery'];
 
 /** What the submit button says: where the change goes. */
@@ -304,12 +332,13 @@ export default function Workshop() {
                 <span className="env-note">
                   <code>{w.file}</code> · {w.image}
                   {w.problem ? ` — ${w.problem}` : ''}
-                  {w.memory ? ` — tried ${since(w.memory.last_attempt_at)}${w.memory.reason ? `: ${w.memory.reason}` : ''}` : ''}
+                  {w.memory ? ` — tried ${since(w.memory.last_attempt_at)}` : ''}
+                  {w.memory?.reason ? <>: <Reason text={w.memory.reason} /></> : null}
                 </span>
                 <span className="auto-flag">
                   {w.memory ? (
-                    <button className="btn btn--sm" type="button" title="Forget the last attempt" onClick={() => void act(() => forgetTask(`wish:${w.file}`))}>
-                      Clear
+                    <button className="btn btn--sm" type="button" title={RETRY_TITLE} onClick={() => void act(() => forgetTask(`wish:${w.file}`))}>
+                      Retry
                     </button>
                   ) : null}
                 </span>
@@ -448,8 +477,8 @@ function CandidateLine({ c, onAct }: { c: CandidateRow; onAct: (w: () => Promise
       <span className="env-note">{c.eligible ? 'eligible — picked when the workshop is armed and the queue is quiet' : c.reasons.join('; ')}</span>
       <span className="auto-flag" style={{ display: 'flex', gap: 4 }}>
         {remembered ? (
-          <button className="btn btn--sm" type="button" title="Forget the last attempt" onClick={() => void onAct(() => forgetTask(c.task_key))}>
-            Clear
+          <button className="btn btn--sm" type="button" title={RETRY_TITLE} onClick={() => void onAct(() => forgetTask(c.task_key))}>
+            Retry
           </button>
         ) : null}
         {!c.reasons.some((r) => /in flight/.test(r)) ? (
