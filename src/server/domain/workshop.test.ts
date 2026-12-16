@@ -197,6 +197,24 @@ describe('candidates', () => {
     expect(candidates({ ...base, subjects: [broken], memory, versions: { 'yundera~Broken': 'c1+seed2' } })[0]!.eligible).toBe(true);
   });
 
+  it('does the same for a currency task: the bare compose sha still parks it, and either half moving unparks it', () => {
+    const at = (version: string, memory: Record<string, TaskMemory> = {}) =>
+      candidates({ ...base, subjects: [old], memory, versions: { 'yundera~Old': version } })[0]!;
+    const remember = (row: { task_key: string; input_sha: string }): Record<string, TaskMemory> => ({
+      [row.task_key]: { input_sha: row.input_sha, attempts: 1, last_attempt_at: NOW.toISOString(), outcome: 'cannot' },
+    });
+
+    const legacy = at('c1');
+    expect(legacy.kind).toBe('currency');
+    const legacyMemory = remember(legacy);
+    expect(at('c1+seed', legacyMemory).eligible).toBe(false);
+    expect(at('c2+seed', legacyMemory).eligible).toBe(true);
+
+    const seeded = remember(at('c1+seed1'));
+    expect(at('c1+seed1', seeded).eligible).toBe(false);
+    expect(at('c1+seed2', seeded).eligible).toBe(true);
+  });
+
   it('a no-submission memory cools off, then the task is offered again on the same input', () => {
     const first = candidates({ ...base, subjects: [broken] })[0]!;
     const memory = {
