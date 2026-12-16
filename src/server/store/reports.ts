@@ -13,7 +13,7 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import yaml from 'js-yaml';
 
 import { DEFAULT_ORIGIN, subjectKey } from '../../shared/subject.js';
 import type { AssayMeta, AssayRecord, Section } from '../../shared/types.js';
@@ -86,8 +86,25 @@ export async function readReportMeta(file: string): Promise<AssayMeta> {
 
 export function parseReportMeta(raw: string, where = '<string>'): AssayMeta {
   split(raw); // fail fast and with a useful message if the block is malformed
-  const parsed = matter(raw);
-  return coerceMeta(parsed.data as Record<string, unknown>, where);
+  return coerceMeta(loadFrontmatter(raw) as Record<string, unknown>, where);
+}
+
+/**
+ * The YAML inside the leading `---` block, loaded with js-yaml 3's safe schema.
+ *
+ * This is what gray-matter 4 did, step for step, and it is spelled out here so the archive keeps
+ * being read by exactly the same rules now that gray-matter (unreleased since 2021) is gone: the
+ * BOM is dropped, the block runs from the opening `---` to the first `\n---`, and a block that is
+ * empty once comment lines are removed reads as `{}`.
+ */
+function loadFrontmatter(raw: string): unknown {
+  const str = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  if (!str.startsWith('---') || str.charAt(3) === '-') return {};
+  let end = str.indexOf('\n---', 3);
+  if (end === -1) end = str.length;
+  const block = str.slice(3, end);
+  if (block.replace(/^\s*#[^\n]+/gm, '').trim() === '') return {};
+  return yaml.safeLoad(block);
 }
 
 /**
@@ -136,10 +153,13 @@ export function recordFor(meta: AssayMeta, rel: string): AssayRecord {
  * dry-run) can assert on the exact bytes that would land on disk.
  */
 export function renderReport(meta: AssayMeta, body: string): string {
-  // gray-matter's stringify re-emits the delimiters and dumps the data with js-yaml,
-  // preserving insertion order of the keys. It inserts exactly one newline after the
-  // closing `---`, which `split()` above then removes again — hence the round-trip.
-  return matter.stringify(body, orderMeta(meta));
+  // The data is dumped with js-yaml 3, preserving insertion order of the keys — the same dump,
+  // delimiters and newlines gray-matter 4 produced, so every report already on disk re-renders to
+  // its own bytes. Exactly one newline follows the closing `---`, which `split()` above then
+  // removes again — hence the round-trip. A body is given a final newline if it lacks one.
+  const dumped = yaml.safeDump(orderMeta(meta)).trim();
+  const head = dumped === '{}' ? '' : `---\n${dumped}\n---\n`;
+  return head + (body.endsWith('\n') ? body : `${body}\n`);
 }
 
 /** ISO-8601 with `:` → `-`, so filenames sort lexically and survive every filesystem. */
