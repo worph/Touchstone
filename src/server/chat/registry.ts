@@ -64,6 +64,7 @@
 import { standardLabel } from '../../shared/standard.js';
 import { blockedReasonClause, outcomeClause, type EventLevel, type EventRecord } from '../../shared/activity.js';
 import { lineDiff, type Diff } from '../../shared/linediff.js';
+import { wishStatus } from '../../shared/workshop.js';
 import type { Revision } from '../../shared/standard.js';
 import {
   asSubjectKey,
@@ -1510,7 +1511,7 @@ export const CHAT_TOOLS: ChatTool[] = [
       if (v.wishlist.length > 0) {
         lines.push('', 'Wishlist:');
         for (const w of v.wishlist) {
-          lines.push(`  ${w.file} → ${w.name}${w.problem ? ` — ${w.problem}` : ''}${w.offered ? ' — already in a store' : w.delisted ? ' — delisted from a store' : ''}${w.memory ? ` — last tried ${w.memory.last_attempt_at.slice(0, 10)}: ${w.memory.outcome}${w.memory.reason ? ` (${w.memory.reason})` : ''}` : ''}`);
+          lines.push(`  ${w.file} → ${w.name}${w.problem ? ` — ${w.problem}` : ''}${!w.problem && (w.offered || w.delisted) ? ` — ${wishStatus(w)}` : ''}${w.memory ? ` — last tried ${w.memory.last_attempt_at.slice(0, 10)}: ${w.memory.outcome}${w.memory.reason ? ` (${w.memory.reason})` : ''}` : ''}`);
         }
       }
       return ok(lines.join('\n'));

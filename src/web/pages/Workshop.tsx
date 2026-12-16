@@ -25,7 +25,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 
-import type { CandidateRow, PrMergeable, ProposalDetail, ProposalPr, ProposalSummary, WorkshopView } from '@shared/workshop';
+import { wishStatus, type CandidateRow, type PrMergeable, type ProposalDetail, type ProposalPr, type ProposalSummary, type WorkshopView } from '@shared/workshop';
 import { ErrorState, Loading, Notice } from '../components/Ui';
 import {
   armWorkshop,
@@ -370,7 +370,7 @@ export default function Workshop() {
               <div key={w.file} className="env-row auto-row" data-state={w.problem || w.offered || w.delisted ? 'parked' : 'waiting'}>
                 <span className="auto-pos">{w.order ?? ''}</span>
                 <span className="env-name">{w.name || w.file}</span>
-                <span className="env-status">{w.problem ? 'unusable' : w.offered ? 'already in a store' : w.delisted ? 'delisted from a store' : w.memory ? w.memory.outcome.replace(/_/g, ' ') : 'not tried'}</span>
+                <span className="env-status">{wishStatus(w)}</span>
                 <span className="env-note">
                   <code>{w.file}</code> · {w.image}
                   {w.problem ? ` — ${w.problem}` : ''}

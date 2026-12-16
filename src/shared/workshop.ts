@@ -257,6 +257,23 @@ export interface WishRow extends Wish {
   delisted: boolean;
 }
 
+/**
+ * The one-phrase state of a wish, for the Workshop page and the chat's `get_workshop`.
+ *
+ * `offered` is read against the store *today*, so a wish the workshop itself delivered becomes
+ * offered the moment its push or PR lands. Calling that "already in a store" made the workshop's
+ * own finished work look like duplicates in the wishlist (267 of 269 on 2026-12-16). Delivered
+ * is told apart by the task memory: it remembers a push or an opened PR for this wish.
+ */
+export function wishStatus(w: Pick<WishRow, 'problem' | 'offered' | 'delisted' | 'memory'>): string {
+  if (w.problem) return 'unusable';
+  if (w.offered) {
+    return w.memory?.outcome === 'pushed' || w.memory?.outcome === 'pr_opened' ? 'added by the workshop' : 'already in a store';
+  }
+  if (w.delisted) return 'delisted from a store';
+  return w.memory ? w.memory.outcome.replace(/_/g, ' ') : 'not tried';
+}
+
 /** The proposal in flight, for the shell strip and the queue. */
 export interface WorkshopLive {
   id: string;
