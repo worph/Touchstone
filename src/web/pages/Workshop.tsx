@@ -367,10 +367,10 @@ export default function Workshop() {
         ) : (
           <div className="env">
             {v.wishlist.map((w) => (
-              <div key={w.file} className="env-row auto-row" data-state={w.problem || w.offered ? 'parked' : 'waiting'}>
+              <div key={w.file} className="env-row auto-row" data-state={w.problem || w.offered || w.delisted ? 'parked' : 'waiting'}>
                 <span className="auto-pos">{w.order ?? ''}</span>
                 <span className="env-name">{w.name || w.file}</span>
-                <span className="env-status">{w.problem ? 'unusable' : w.offered ? 'already in a store' : w.memory ? w.memory.outcome.replace(/_/g, ' ') : 'not tried'}</span>
+                <span className="env-status">{w.problem ? 'unusable' : w.offered ? 'already in a store' : w.delisted ? 'delisted from a store' : w.memory ? w.memory.outcome.replace(/_/g, ' ') : 'not tried'}</span>
                 <span className="env-note">
                   <code>{w.file}</code> · {w.image}
                   {w.problem ? ` — ${w.problem}` : ''}

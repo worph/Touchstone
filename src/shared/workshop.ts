@@ -251,7 +251,10 @@ export interface Wish {
 
 export interface WishRow extends Wish {
   memory?: TaskMemory;
+  /** A readable store lists this app today. */
   offered: boolean;
+  /** The archive knows this app and no readable store lists it any more. */
+  delisted: boolean;
 }
 
 /** The proposal in flight, for the shell strip and the queue. */

@@ -314,8 +314,13 @@ export interface CandidateInput {
   /** Task keys with a live proposal. */
   active: ReadonlySet<string>;
   wishes?: readonly Wish[];
-  /** Every app name any origin offers or used to offer. */
+  /** Every app name a readable origin lists today. */
   offered?: ReadonlySet<string>;
+  /**
+   * App names the archive knows and a readable origin no longer lists. Kept apart from
+   * `offered` so a wish for a withdrawn app says so, rather than claiming a store has it.
+   */
+  delisted?: ReadonlySet<string>;
   /** The clock, for memory that expires (`retry_after`). Without it, no memory expires. */
   now?: Date;
 }
@@ -419,6 +424,9 @@ export function candidates(input: CandidateInput): CandidateRow[] {
     const reasons: string[] = [];
     if (w.problem) reasons.push(w.problem);
     if (input.offered?.has(w.name)) reasons.push(`a store already offers ${w.name}`);
+    else if (input.delisted?.has(w.name)) {
+      reasons.push(`${w.name} was delisted from a store — delete its archive on the Store page to let the workshop add it again`);
+    }
     common(key, w.name, w.sha256, reasons);
     rows.push({
       task_key: key,

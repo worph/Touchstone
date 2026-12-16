@@ -235,6 +235,14 @@ describe('candidates', () => {
     expect(rows.filter((r) => r.eligible).map((r) => r.app)).toEqual(['Alpha', 'Bravo']);
     expect(rows.find((r) => r.app === 'Broken')!.reasons.join()).toContain('already offers');
   });
+
+  it('says a withdrawn app was delisted rather than that a store offers it', () => {
+    const wishes = [{ file: 'g.md', name: 'Gone', image: 'x', body: '', sha256: sha256('g') }];
+    const row = candidates({ ...base, subjects: [], wishes, offered: new Set(), delisted: new Set(['Gone']) })[0]!;
+    expect(row.eligible).toBe(false);
+    expect(row.reasons.join()).toContain('was delisted');
+    expect(row.reasons.join()).not.toContain('already offers');
+  });
 });
 
 describe('the pull request', () => {

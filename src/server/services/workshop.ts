@@ -472,10 +472,8 @@ export class Workshop {
     const sections = await this.sections();
     const scoring = new Set(sections.filter((s) => s.scores).map((s) => s.id));
     const subjects = await this.subjects();
-    const offered = new Set<string>([
-      ...(this.opts.registry?.list() ?? []).map((k) => subjectName(k)),
-      ...(this.opts.registry?.delisted() ?? []).map((k) => subjectName(k)),
-    ]);
+    const offered = new Set<string>((this.opts.registry?.list() ?? []).map((k) => subjectName(k)));
+    const delisted = new Set<string>((this.opts.registry?.delisted() ?? []).map((k) => subjectName(k)));
     const active = new Set(this.opts.store.list().filter((p) => ACTIVE_STATES.includes(p.state)).map((p) => p.task_key));
     return candidateRows({
       subjects,
@@ -489,6 +487,7 @@ export class Workshop {
       active,
       wishes: await this.wishes(),
       offered,
+      delisted,
       now: this.now(),
     });
   }
@@ -1775,10 +1774,8 @@ export class Workshop {
       });
     }
     const wishes = await this.wishes();
-    const offered = new Set<string>([
-      ...(this.opts.registry?.list() ?? []).map((k) => subjectName(k)),
-      ...(this.opts.registry?.delisted() ?? []).map((k) => subjectName(k)),
-    ]);
+    const offered = new Set<string>((this.opts.registry?.list() ?? []).map((k) => subjectName(k)));
+    const delisted = new Set<string>((this.opts.registry?.delisted() ?? []).map((k) => subjectName(k)));
     const memory = this.opts.store.memory();
     const problem = this.unconfigured();
     const open = this.openPrs.apps;
@@ -1800,6 +1797,7 @@ export class Workshop {
       wishlist: wishes.map((w) => ({
         ...w,
         offered: offered.has(w.name),
+        delisted: !offered.has(w.name) && delisted.has(w.name),
         ...(memory[taskKey('wish', w.file)] ? { memory: memory[taskKey('wish', w.file)]! } : {}),
       })),
       open_pr_apps: open ? [...open].sort() : null,

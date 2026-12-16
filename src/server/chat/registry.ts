@@ -1510,7 +1510,7 @@ export const CHAT_TOOLS: ChatTool[] = [
       if (v.wishlist.length > 0) {
         lines.push('', 'Wishlist:');
         for (const w of v.wishlist) {
-          lines.push(`  ${w.file} → ${w.name}${w.problem ? ` — ${w.problem}` : ''}${w.memory ? ` — last tried ${w.memory.last_attempt_at.slice(0, 10)}: ${w.memory.outcome}${w.memory.reason ? ` (${w.memory.reason})` : ''}` : ''}`);
+          lines.push(`  ${w.file} → ${w.name}${w.problem ? ` — ${w.problem}` : ''}${w.offered ? ' — already in a store' : w.delisted ? ' — delisted from a store' : ''}${w.memory ? ` — last tried ${w.memory.last_attempt_at.slice(0, 10)}: ${w.memory.outcome}${w.memory.reason ? ` (${w.memory.reason})` : ''}` : ''}`);
         }
       }
       return ok(lines.join('\n'));
