@@ -796,22 +796,10 @@ export class Scheduler {
     subjects: string[],
     lineFor: (section: string) => LineKey,
   ): Record<string, Record<LineKey, string | undefined>> {
-    const out: Record<string, Record<LineKey, string | undefined>> = {};
-    for (const subject of subjects) {
-      const byLine: Record<LineKey, string | undefined> = {};
-      // Every section, not a fixed two: a line is as fresh as its most recently completed
-      // section, whatever the protocol happens to be made of this month.
-      for (const section of this.opts.index.sections()) {
-        const rec = this.opts.index.latest(subject, section);
-        const at = rec?.meta.finished_at ? String(rec.meta.finished_at) : undefined;
-        if (!at) continue;
-        const line = lineFor(section);
-        const newest = byLine[line];
-        if (!newest || at > newest) byLine[line] = at;
-      }
-      out[subject] = byLine;
-    }
-    return out;
+    return this.newestByLine(subjects, lineFor, (subject, section) => {
+      const rec = this.opts.index.latest(subject, section);
+      return rec?.meta.finished_at ? String(rec.meta.finished_at) : undefined;
+    });
   }
 
   /**
@@ -933,14 +921,30 @@ export class Scheduler {
     subjects: string[],
     lineFor: (section: string) => LineKey,
   ): Record<string, Record<LineKey, string | undefined>> {
+    return this.newestByLine(subjects, lineFor, (subject, section) => {
+      const rec = this.opts.index.latestAny(subject, section);
+      // `finished_at` is the fallback, for an assay written before `started_at` was
+      // recorded; a blocked one may carry no finish time at all.
+      return rec ? String(rec.meta.started_at || rec.meta.finished_at || '') : undefined;
+    });
+  }
+
+  /**
+   * The newest timestamp `valueOf` reads for each subject on each line, `lastDoneAt` and
+   * `lastAttemptAt` differing only in which record and which stamp they read.
+   */
+  private newestByLine(
+    subjects: string[],
+    lineFor: (section: string) => LineKey,
+    valueOf: (subject: string, section: string) => string | undefined,
+  ): Record<string, Record<LineKey, string | undefined>> {
     const out: Record<string, Record<LineKey, string | undefined>> = {};
     for (const subject of subjects) {
       const byLine: Record<LineKey, string | undefined> = {};
+      // Every section, not a fixed two: a line is as fresh as its most recently completed
+      // section, whatever the protocol happens to be made of this month.
       for (const section of this.opts.index.sections()) {
-        const rec = this.opts.index.latestAny(subject, section);
-        // `finished_at` is the fallback, for an assay written before `started_at` was
-        // recorded; a blocked one may carry no finish time at all.
-        const at = rec ? String(rec.meta.started_at || rec.meta.finished_at || '') : '';
+        const at = valueOf(subject, section);
         if (!at) continue;
         const line = lineFor(section);
         const newest = byLine[line];

@@ -1299,6 +1299,26 @@ function scopeOf(input: PolicyInput, line: LineKey): string[] {
   return input.sections.filter((s) => s.line === line).map((s) => s.id);
 }
 
+/** One queue cell's state, from its schedule and its last completed assay. */
+function cellState(
+  cell: LineSchedule | undefined,
+  last: string | undefined,
+  now: Date,
+  constants: PolicyInput['constants'],
+  queued: boolean,
+): QueueState {
+  if (cell?.claim) return 'running';
+  if (cell?.parked_at) return 'parked';
+  if ((cell?.try_n ?? 0) > 0) return 'retry';
+  if (!last) return 'never';
+  if (daysSince(last, now) >= constants.fresh_days) return 'due';
+  // A restandard cell carries a queue position, so calling it `fresh` would put a
+  // contradiction on one line. It is due; the note says what made it due.
+  // The queue position is the honest test now that a flag is reported on every cell it is
+  // set on: a claimed or parked cell can carry one, and neither of those is due.
+  return queued ? 'due' : 'fresh';
+}
+
 /**
  * The whole registry, backlog first, in the order the loop would work it.
  *
@@ -1333,17 +1353,7 @@ export function queue(input: PolicyInput): QueueRow[] {
       const last = input.lastDoneAt[subject]?.[line];
       const days = last ? daysSince(last, now) : undefined;
 
-      let state: QueueState;
-      if (cell?.claim) state = 'running';
-      else if (cell?.parked_at) state = 'parked';
-      else if ((cell?.try_n ?? 0) > 0) state = 'retry';
-      else if (!last) state = 'never';
-      else if (daysSince(last, now) >= constants.fresh_days) state = 'due';
-      // A restandard cell carries a queue position, so calling it `fresh` would put a
-      // contradiction on one line. It is due; the note says what made it due.
-      // `position` is the honest test now that a flag is reported on every cell it is set
-      // on: a claimed or parked cell can carry one, and neither of those is due.
-      else state = position.has(key) ? 'due' : 'fresh';
+      const state = cellState(cell, last, now, constants, position.has(key));
 
       return {
         line,

@@ -1298,7 +1298,8 @@ export class Workshop {
     return this.serially(() => this.submitNow(id, by));
   }
 
-  private async submitNow(id: string, by: string): Promise<Proposal> {
+  /** Refuse a submission whose preconditions do not hold: configured, ready, a usable token, quota left. */
+  private async assertSubmittable(id: string): Promise<{ gh: GitHubClient; p: Proposal }> {
     const gh = this.gh;
     const origin = this.origin;
     if (!gh || !origin) throw new WorkshopRefusal(503, this.unconfigured() ?? 'the workshop is not configured');
@@ -1318,6 +1319,11 @@ export class Workshop {
           : `the daily quota is spent; the next slot opens ${q.next_slot_at ?? 'later'}`,
       );
     }
+    return { gh, p };
+  }
+
+  private async submitNow(id: string, by: string): Promise<Proposal> {
+    const { gh, p } = await this.assertSubmittable(id);
 
     let head: string;
     try {

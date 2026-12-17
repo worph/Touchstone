@@ -204,6 +204,61 @@ async function baseAppFor(
   }
 }
 
+/** A store archive and where the app sits in it, before anything is extracted. */
+type StoreZip = { ok: true; zip: Buffer; sourceUrl: string; subject: string; appsPath: string; uploadId?: string };
+
+/** `{ upload }`: the session's bytes laid over the app as its store has it. */
+async function fromUpload(deps: TrialRunDeps, wantedUpload: string): Promise<StoreZip | Refusal> {
+  if (!deps.uploads) return { ok: false, code: 503, error: 'upload sessions are not configured' };
+  const session = deps.uploads.get(wantedUpload);
+  if (!session || deps.uploads.expired(session)) {
+    return { ok: false, code: 404, error: `no such upload session: ${wantedUpload}` };
+  }
+  // Checked before zipping, so an empty session gets the answer it deserves. The generic
+  // "no such directory in that archive" `readAppFromZip` would otherwise give is true but
+  // useless here: the caller's mistake is not naming the wrong app, it is not having
+  // uploaded anything yet.
+  if (!(await deps.uploads.readText(session, 'docker-compose.yml'))) {
+    return {
+      ok: false,
+      code: 400,
+      error: 'that session has no docker-compose.yml — upload one before running the trial',
+    };
+  }
+  return {
+    ok: true,
+    zip: await deps.uploads.zipStore(session, await baseAppFor(deps, session.subject)),
+    sourceUrl: `upload:${session.id}`,
+    subject: session.subject,
+    // An upload session builds its zip in `Apps/<subject>/` unconditionally, so this is not a
+    // caller's claim about the archive — it is a fact about how we just built it.
+    appsPath: 'Apps',
+    uploadId: session.id,
+  };
+}
+
+/** `{ store_url }`: an archive fetched through the allowlist in `services/trialstore.ts`. */
+async function fromStoreUrl(deps: TrialRunDeps, body: Record<string, unknown>): Promise<StoreZip | Refusal> {
+  let input;
+  try {
+    input = validateTrial(body);
+  } catch (err) {
+    if (err instanceof TrialInputError) return { ok: false, code: 400, error: err.message };
+    throw err;
+  }
+  let zip: Buffer;
+  try {
+    zip = await fetchStoreZip(input.store_url, {
+      publicBaseUrl: deps.publicBaseUrl,
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    });
+  } catch (err) {
+    if (err instanceof TrialStoreError) return { ok: false, code: 400, error: err.message };
+    return { ok: false, code: 502, error: `could not fetch the store: ${(err as Error).message}` };
+  }
+  return { ok: true, zip, sourceUrl: input.store_url, subject: input.subject, appsPath: input.apps_path };
+}
+
 /**
  * Turn whatever the caller said into one auditable store.
  *
@@ -217,58 +272,9 @@ export async function buildSpec(
   at: string,
 ): Promise<{ ok: true; spec: TrialSpec; compare_to?: string } | Refusal> {
   const wantedUpload = String(body.upload ?? '').trim();
-
-  let zip: Buffer;
-  let sourceUrl: string;
-  let subject: string;
-  let appsPath: string;
-  let uploadId: string | undefined;
-
-  if (wantedUpload) {
-    if (!deps.uploads) return { ok: false, code: 503, error: 'upload sessions are not configured' };
-    const session = deps.uploads.get(wantedUpload);
-    if (!session || deps.uploads.expired(session)) {
-      return { ok: false, code: 404, error: `no such upload session: ${wantedUpload}` };
-    }
-    // Checked before zipping, so an empty session gets the answer it deserves. The generic
-    // "no such directory in that archive" `readAppFromZip` would otherwise give is true but
-    // useless here: the caller's mistake is not naming the wrong app, it is not having
-    // uploaded anything yet.
-    if (!(await deps.uploads.readText(session, 'docker-compose.yml'))) {
-      return {
-        ok: false,
-        code: 400,
-        error: 'that session has no docker-compose.yml — upload one before running the trial',
-      };
-    }
-    zip = await deps.uploads.zipStore(session, await baseAppFor(deps, session.subject));
-    sourceUrl = `upload:${session.id}`;
-    subject = session.subject;
-    // An upload session builds its zip in `Apps/<subject>/` unconditionally, so this is not a
-    // caller's claim about the archive — it is a fact about how we just built it.
-    appsPath = 'Apps';
-    uploadId = session.id;
-  } else {
-    let input;
-    try {
-      input = validateTrial(body);
-    } catch (err) {
-      if (err instanceof TrialInputError) return { ok: false, code: 400, error: err.message };
-      throw err;
-    }
-    try {
-      zip = await fetchStoreZip(input.store_url, {
-        publicBaseUrl: deps.publicBaseUrl,
-        ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-      });
-    } catch (err) {
-      if (err instanceof TrialStoreError) return { ok: false, code: 400, error: err.message };
-      return { ok: false, code: 502, error: `could not fetch the store: ${(err as Error).message}` };
-    }
-    sourceUrl = input.store_url;
-    subject = input.subject;
-    appsPath = input.apps_path;
-  }
+  const source = wantedUpload ? await fromUpload(deps, wantedUpload) : await fromStoreUrl(deps, body);
+  if (!source.ok) return source;
+  const { zip, sourceUrl, subject, appsPath, uploadId } = source;
 
   // The app comes out of the archive once, and everything downstream is built from *those*
   // bytes: the prompt's view of the files, and the store the bench installs. They cannot
