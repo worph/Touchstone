@@ -54,6 +54,7 @@ import {
   currencyOf,
   findingsOf,
   judgeValidation,
+  type Judgement,
   quota,
   refFor,
   regressionsOf,
@@ -1108,68 +1109,18 @@ export class Workshop {
         if (rec && !rec.finished_at) return;
       }
       const plan = await this.expected();
-      const results: SectionResult[] = [];
-      const reports: { section: string; text: string; slug: string }[] = [];
-      const failingRecs: { meta: AssayRecord['meta']; path: string }[] = [];
-      const trialRecs: Record<string, AssayRecord | null> = {};
-      for (const { target, sections } of plan) {
-        const slug = current.get(target);
-        if (!slug) {
-          for (const s of sections) results.push({ section: s, status: 'missing', verdict: null, risk_score: null, trial: '' });
-          continue;
-        }
-        const idx = await trialIndex(this.opts.trialsRoot, slug).catch(() => null);
-        const state = idx ? subjectHallmark(asSubjectKey(`${slug}~${p.app}`), idx.all()).state : undefined;
-        for (const s of sections) {
-          const rec = state?.sections[s] ?? null;
-          trialRecs[s] = rec;
-          results.push(resultOf(s, slug, rec));
-          if (rec && idx) {
-            const file = await idx.read(rec.path).catch(() => null);
-            if (file) reports.push({ section: s, text: file.raw, slug });
-            if (rec.meta.verdict !== 'compliant') failingRecs.push({ meta: rec.meta, path: rec.path });
-          }
-        }
-      }
+      const { results, reports, failingRecs, trialRecs } = await this.collectResults(p, plan, current);
       const verdict = judgeValidation(
         plan.flatMap((x) => x.sections),
         results,
       );
       const { regressions, stale } = regressionsOf(p.baseline, trialRecs);
       if (verdict.kind === 'pass' && regressions.length > 0) {
-        // D7′: every section compliant is not enough if the change made something worse.
-        await this.opts.store.update(p.id, { validation: results, baseline_stale: stale });
-        const lines = regressions.map(
-          (r) =>
-            `- \`${r.id}\` (${r.section}) now fails${r.severity ? ` as ${r.severity}` : ''} — it was ${r.was === 'absent' ? 'not failing' : r.was} before this change${r.requirement ? `: ${r.requirement}` : ''}`,
-        );
-        const feedback = [
-          'Every section came back compliant, but the change made these requirements worse than the app as it is in the store. A proposal may not add a finding or raise its severity:',
-          '',
-          ...lines,
-        ].join('\n');
-        await this.failRound(p, feedback, [...new Set(regressions.map((r) => r.section))]);
+        await this.onRegressions(p, results, regressions, stale);
         return;
       }
       if (verdict.kind === 'pass') {
-        for (const r of reports) {
-          const name = await this.opts.store.writeEvidence(p.id, `${r.section}.md`, r.text);
-          const row = results.find((x) => x.section === r.section);
-          if (row) row.evidence = name;
-        }
-        await this.opts.store.update(p.id, {
-          state: 'ready',
-          validation: results,
-          reason: undefined,
-          ...(p.baseline ? { baseline_stale: stale } : {}),
-        });
-        this.opts.events.log({
-          level: 'info',
-          code: 'PROPOSAL_READY',
-          message: `${p.app} passed validation and is ready to open as a pull request`,
-          detail: { proposal: p.id, app: p.app, round: p.round },
-        });
-        await this.maybeSubmit();
+        await this.onPass(p, results, reports, stale);
         return;
       }
       if (verdict.kind === 'impossible') {
@@ -1183,34 +1134,7 @@ export class Workshop {
         return;
       }
       if (verdict.kind === 'infra') {
-        const targets = plan.filter((x) => x.sections.some((s) => verdict.sections.includes(s))).map((x) => x.target);
-        const retries = Math.max(0, ...p.trials.filter((t) => t.round === p.round).map((t) => t.retry ?? 0));
-        if (retries >= MAX_TRIAL_RETRIES) {
-          await this.opts.store.update(p.id, { state: 'failed', validation: results, reason: `validation kept blocking: ${verdict.reason}` });
-          this.opts.events.log({
-            level: 'warn',
-            code: 'PROPOSAL_FAILED',
-            message: `Gave up validating ${p.app} — ${verdict.reason}; nothing was charged to the task`,
-            detail: { proposal: p.id, app: p.app, reason: verdict.reason },
-          });
-          return;
-        }
-        // Wait out a backoff before retrying, so a minute-long outage cannot spend every
-        // retry in seconds. The judgement is re-derived from the same trial files on each
-        // `reconcile()`, so all the wait needs is the time it ends.
-        if (!p.backoff_until) {
-          const until = new Date(this.now().getTime() + this.opts.runner.busyBackoffMin * 60_000).toISOString();
-          await this.opts.store.update(p.id, { validation: results, backoff_until: until, reason: verdict.reason });
-          this.opts.events.log({
-            level: 'warn',
-            code: 'PROPOSAL_INFRA',
-            message: `Validation of ${p.app} did not complete — ${verdict.reason}; retried at no cost`,
-            detail: { proposal: p.id, app: p.app, reason: verdict.reason, retry_after: until },
-          });
-          return;
-        }
-        if (Date.parse(p.backoff_until) > this.now().getTime()) return;
-        await this.startValidation(p, p.summary ?? '', targets);
+        await this.onInfra(p, plan, results, verdict);
         return;
       }
       await this.opts.store.update(p.id, { validation: results });
@@ -1221,6 +1145,134 @@ export class Workshop {
     } finally {
       this.evaluating.delete(id);
     }
+  }
+
+  /**
+   * What this round's trials say about each expected section: the results to judge, the
+   * reports to keep as evidence, the failing records for feedback and the records
+   * `regressionsOf` compares with the baseline. A target with no trial is `missing` throughout.
+   */
+  private async collectResults(
+    p: Proposal,
+    plan: { target: string; sections: string[] }[],
+    current: Map<string, string>,
+  ): Promise<{
+    results: SectionResult[];
+    reports: { section: string; text: string; slug: string }[];
+    failingRecs: { meta: AssayRecord['meta']; path: string }[];
+    trialRecs: Record<string, AssayRecord | null>;
+  }> {
+    const results: SectionResult[] = [];
+    const reports: { section: string; text: string; slug: string }[] = [];
+    const failingRecs: { meta: AssayRecord['meta']; path: string }[] = [];
+    const trialRecs: Record<string, AssayRecord | null> = {};
+    for (const { target, sections } of plan) {
+      const slug = current.get(target);
+      if (!slug) {
+        for (const s of sections) results.push({ section: s, status: 'missing', verdict: null, risk_score: null, trial: '' });
+        continue;
+      }
+      const idx = await trialIndex(this.opts.trialsRoot, slug).catch(() => null);
+      const state = idx ? subjectHallmark(asSubjectKey(`${slug}~${p.app}`), idx.all()).state : undefined;
+      for (const s of sections) {
+        const rec = state?.sections[s] ?? null;
+        trialRecs[s] = rec;
+        results.push(resultOf(s, slug, rec));
+        if (rec && idx) {
+          const file = await idx.read(rec.path).catch(() => null);
+          if (file) reports.push({ section: s, text: file.raw, slug });
+          if (rec.meta.verdict !== 'compliant') failingRecs.push({ meta: rec.meta, path: rec.path });
+        }
+      }
+    }
+    return { results, reports, failingRecs, trialRecs };
+  }
+
+  /** D7′: every section compliant is not enough if the change made something worse. */
+  private async onRegressions(
+    p: Proposal,
+    results: SectionResult[],
+    regressions: ReturnType<typeof regressionsOf>['regressions'],
+    stale: ReturnType<typeof regressionsOf>['stale'],
+  ): Promise<void> {
+    await this.opts.store.update(p.id, { validation: results, baseline_stale: stale });
+    const lines = regressions.map(
+      (r) =>
+        `- \`${r.id}\` (${r.section}) now fails${r.severity ? ` as ${r.severity}` : ''} — it was ${r.was === 'absent' ? 'not failing' : r.was} before this change${r.requirement ? `: ${r.requirement}` : ''}`,
+    );
+    const feedback = [
+      'Every section came back compliant, but the change made these requirements worse than the app as it is in the store. A proposal may not add a finding or raise its severity:',
+      '',
+      ...lines,
+    ].join('\n');
+    await this.failRound(p, feedback, [...new Set(regressions.map((r) => r.section))]);
+  }
+
+  /** The round passed: keep its reports as evidence, mark the proposal ready and try to submit. */
+  private async onPass(
+    p: Proposal,
+    results: SectionResult[],
+    reports: { section: string; text: string; slug: string }[],
+    stale: ReturnType<typeof regressionsOf>['stale'],
+  ): Promise<void> {
+    for (const r of reports) {
+      const name = await this.opts.store.writeEvidence(p.id, `${r.section}.md`, r.text);
+      const row = results.find((x) => x.section === r.section);
+      if (row) row.evidence = name;
+    }
+    await this.opts.store.update(p.id, {
+      state: 'ready',
+      validation: results,
+      reason: undefined,
+      ...(p.baseline ? { baseline_stale: stale } : {}),
+    });
+    this.opts.events.log({
+      level: 'info',
+      code: 'PROPOSAL_READY',
+      message: `${p.app} passed validation and is ready to open as a pull request`,
+      detail: { proposal: p.id, app: p.app, round: p.round },
+    });
+    await this.maybeSubmit();
+  }
+
+  /**
+   * The round established nothing on some sections: give up after `MAX_TRIAL_RETRIES`, else
+   * wait out a backoff and re-validate the targets those sections belong to.
+   */
+  private async onInfra(
+    p: Proposal,
+    plan: { target: string; sections: string[] }[],
+    results: SectionResult[],
+    verdict: Extract<Judgement, { kind: 'infra' }>,
+  ): Promise<void> {
+    const targets = plan.filter((x) => x.sections.some((s) => verdict.sections.includes(s))).map((x) => x.target);
+    const retries = Math.max(0, ...p.trials.filter((t) => t.round === p.round).map((t) => t.retry ?? 0));
+    if (retries >= MAX_TRIAL_RETRIES) {
+      await this.opts.store.update(p.id, { state: 'failed', validation: results, reason: `validation kept blocking: ${verdict.reason}` });
+      this.opts.events.log({
+        level: 'warn',
+        code: 'PROPOSAL_FAILED',
+        message: `Gave up validating ${p.app} — ${verdict.reason}; nothing was charged to the task`,
+        detail: { proposal: p.id, app: p.app, reason: verdict.reason },
+      });
+      return;
+    }
+    // Wait out a backoff before retrying, so a minute-long outage cannot spend every
+    // retry in seconds. The judgement is re-derived from the same trial files on each
+    // `reconcile()`, so all the wait needs is the time it ends.
+    if (!p.backoff_until) {
+      const until = new Date(this.now().getTime() + this.opts.runner.busyBackoffMin * 60_000).toISOString();
+      await this.opts.store.update(p.id, { validation: results, backoff_until: until, reason: verdict.reason });
+      this.opts.events.log({
+        level: 'warn',
+        code: 'PROPOSAL_INFRA',
+        message: `Validation of ${p.app} did not complete — ${verdict.reason}; retried at no cost`,
+        detail: { proposal: p.id, app: p.app, reason: verdict.reason, retry_after: until },
+      });
+      return;
+    }
+    if (Date.parse(p.backoff_until) > this.now().getTime()) return;
+    await this.startValidation(p, p.summary ?? '', targets);
   }
 
   // ── submission ───────────────────────────────────────────────────────────────────────

@@ -523,6 +523,100 @@ function tierOf(
   return TIER.stale;
 }
 
+/**
+ * The lines worth scheduling: those some *scoring* section belongs to, in first-declared
+ * order. A reading rides whatever run its line is already making and may never anchor one
+ * (invariant 12's third clause), so a line made only of readings is not a line at all.
+ */
+function scheduledLines(sections: PolicyInput['sections']): LineKey[] {
+  const lines: LineKey[] = [];
+  for (const section of sections) {
+    if (!section.scores) continue;
+    if (!lines.includes(section.line)) lines.push(section.line);
+  }
+  // A rig whose protocol directory could not be read still has to schedule: fall back to the
+  // one line every installation has had, rather than deciding the backlog is empty.
+  if (lines.length === 0) lines.push(DEFAULT_TARGET);
+  return lines;
+}
+
+/** Clear, in place, every park that has lasted `stuckDays`, and return the cells released. */
+function releaseParks(schedule: Record<string, SubjectSchedule>, now: Date, stuckDays: number): Cell[] {
+  const unparked: Cell[] = [];
+  for (const [subject, row] of Object.entries(schedule)) {
+    for (const [line, cell] of Object.entries(row.lines ?? {})) {
+      if (!cell.parked_at) continue;
+      if (daysSince(cell.parked_at, now) < stuckDays) continue;
+      cell.parked_at = undefined;
+      cell.try_n = 0;
+      unparked.push({ subject, line });
+    }
+  }
+  return unparked;
+}
+
+/**
+ * The backlog's order: requested first, oldest ask first; then the background by tier;
+ * staleness within a tier. Stacked rather than one score, because they answer different
+ * questions — "who asked first" has nothing to say about an app nobody asked for, and "which
+ * kind of work is this" has nothing to say about two apps of the same kind.
+ */
+function compareEligible(
+  input: PolicyInput,
+  schedule: Record<string, SubjectSchedule>,
+  reflagged: Set<string>,
+  tier: Map<string, BacklogTier>,
+  lines: LineKey[],
+): (a: Cell, b: Cell) => number {
+  const { now } = input;
+  const askedAt = (cell: Cell): number => {
+    if (!reflagged.has(cellKey(cell.subject, cell.line))) return Number.NaN;
+    const t = Date.parse(schedule[cell.subject]?.flagged_at ?? '');
+    // A flag whose timestamp will not parse still counts as a request — `reflagged` is the
+    // authority on *whether*, this is only the authority on *when*. Sorting it to the back of
+    // the requested block is the safe direction: it keeps its place in the queue.
+    return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
+  };
+  const tierAt = (c: Cell): number => tier.get(cellKey(c.subject, c.line)) ?? TIER.stale;
+  return (a, b) => {
+    const ra = askedAt(a);
+    const rb = askedAt(b);
+    const requestedA = Number.isNaN(ra) ? 1 : 0;
+    const requestedB = Number.isNaN(rb) ? 1 : 0;
+    if (requestedA !== requestedB) return requestedA - requestedB;
+    if (requestedA === 0 && ra !== rb) return ra - rb;
+    if (requestedA === 1) {
+      const t = tierAt(a) - tierAt(b);
+      if (t !== 0) return t;
+    }
+    const d =
+      daysSince(input.lastDoneAt[b.subject]?.[b.line], now) -
+      daysSince(input.lastDoneAt[a.subject]?.[a.line], now);
+    // Only NaN falls through to the tie-break. `Infinity` is a real answer — it is what a
+    // never-run subject scores against a dated one, and it must win. `Infinity - Infinity`
+    // is the NaN case: two never-run subjects, where the comparator would otherwise leave
+    // the order to the engine rather than to the data. Registry order settles it, so a
+    // replay of the same tick picks the same app it picked before — and line order settles
+    // the two never-run cells of one subject, for the same reason.
+    if (!Number.isNaN(d) && d !== 0) return d;
+    const bySubject = input.subjects.indexOf(a.subject) - input.subjects.indexOf(b.subject);
+    if (bySubject !== 0) return bySubject;
+    return lines.indexOf(a.line) - lines.indexOf(b.line);
+  };
+}
+
+/**
+ * Due by the calendar alone: never audited, past `fresh_days`, or errored. An errored cell is
+ * retried on the next tick — no freshness wait. That is what makes `MAX_TRIES` the thing that
+ * stops a loop, rather than the calendar.
+ */
+function dueByAge(input: PolicyInput, cell: LineSchedule | undefined, subject: string, line: LineKey): boolean {
+  if ((cell?.try_n ?? 0) > 0) return true;
+  const last = input.lastDoneAt[subject]?.[line];
+  if (!last) return true;
+  return daysSince(last, input.now) >= input.constants.fresh_days;
+}
+
 function plan(input: PolicyInput): {
   schedule: Record<string, SubjectSchedule>;
   reclaimed: Reclaim[];
@@ -555,30 +649,11 @@ function plan(input: PolicyInput): {
   const { constants, now } = input;
   const { schedule, reclaimed, busy } = reclaimExpired(input.schedule, input);
 
-  // The lines worth scheduling: those some *scoring* section belongs to, in first-declared
-  // order. A reading rides whatever run its line is already making and may never anchor one
-  // (invariant 12's third clause), so a line made only of readings is not a line at all.
-  const lines: LineKey[] = [];
-  for (const section of input.sections) {
-    if (!section.scores) continue;
-    if (!lines.includes(section.line)) lines.push(section.line);
-  }
-  // A rig whose protocol directory could not be read still has to schedule: fall back to the
-  // one line every installation has had, rather than deciding the backlog is empty.
-  if (lines.length === 0) lines.push(DEFAULT_TARGET);
+  const lines = scheduledLines(input.sections);
 
   // Parks that have served their time. Done before eligibility so a cell released this tick
   // can be picked this tick, which is what n8n's `daysSince(lr) >= STUCK_DAYS` does.
-  const unparked: Cell[] = [];
-  for (const [subject, row] of Object.entries(schedule)) {
-    for (const [line, cell] of Object.entries(row.lines ?? {})) {
-      if (!cell.parked_at) continue;
-      if (daysSince(cell.parked_at, now) < constants.stuck_days) continue;
-      cell.parked_at = undefined;
-      cell.try_n = 0;
-      unparked.push({ subject, line });
-    }
-  }
+  const unparked = releaseParks(schedule, now, constants.stuck_days);
 
   const eligible: Cell[] = [];
   const parked: Cell[] = [];
@@ -602,18 +677,7 @@ function plan(input: PolicyInput): {
         parked.push({ subject, line });
         continue;
       }
-      // An errored cell is retried on the next tick — no freshness wait. That is what
-      // makes `MAX_TRIES` the thing that stops a loop, rather than the calendar.
-      if ((cell?.try_n ?? 0) > 0) {
-        eligible.push({ subject, line });
-        continue;
-      }
-      const last = input.lastDoneAt[subject]?.[line];
-      if (!last) {
-        eligible.push({ subject, line });
-        continue;
-      }
-      if (daysSince(last, now) >= constants.fresh_days) {
+      if (dueByAge(input, cell, subject, line)) {
         eligible.push({ subject, line });
         continue;
       }
@@ -633,48 +697,11 @@ function plan(input: PolicyInput): {
       if (changed) rechanged.add(key);
     }
   }
-  // Requested first, oldest ask first; then the background by tier; staleness within a tier.
-  // Stacked rather than one score, because they answer different questions — "who asked
-  // first" has nothing to say about an app nobody asked for, and "which kind of work is this"
-  // has nothing to say about two apps of the same kind.
-  const askedAt = (cell: Cell): number => {
-    if (!reflagged.has(cellKey(cell.subject, cell.line))) return Number.NaN;
-    const t = Date.parse(schedule[cell.subject]?.flagged_at ?? '');
-    // A flag whose timestamp will not parse still counts as a request — `reflagged` is the
-    // authority on *whether*, this is only the authority on *when*. Sorting it to the back of
-    // the requested block is the safe direction: it keeps its place in the queue.
-    return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
-  };
   const tier = new Map<string, BacklogTier>();
   for (const cell of eligible) {
     tier.set(cellKey(cell.subject, cell.line), tierOf(input, schedule, cell, restandard));
   }
-  const tierAt = (c: Cell): number => tier.get(cellKey(c.subject, c.line)) ?? TIER.stale;
-  eligible.sort((a, b) => {
-    const ra = askedAt(a);
-    const rb = askedAt(b);
-    const requestedA = Number.isNaN(ra) ? 1 : 0;
-    const requestedB = Number.isNaN(rb) ? 1 : 0;
-    if (requestedA !== requestedB) return requestedA - requestedB;
-    if (requestedA === 0 && ra !== rb) return ra - rb;
-    if (requestedA === 1) {
-      const t = tierAt(a) - tierAt(b);
-      if (t !== 0) return t;
-    }
-    const d =
-      daysSince(input.lastDoneAt[b.subject]?.[b.line], now) -
-      daysSince(input.lastDoneAt[a.subject]?.[a.line], now);
-    // Only NaN falls through to the tie-break. `Infinity` is a real answer — it is what a
-    // never-run subject scores against a dated one, and it must win. `Infinity - Infinity`
-    // is the NaN case: two never-run subjects, where the comparator would otherwise leave
-    // the order to the engine rather than to the data. Registry order settles it, so a
-    // replay of the same tick picks the same app it picked before — and line order settles
-    // the two never-run cells of one subject, for the same reason.
-    if (!Number.isNaN(d) && d !== 0) return d;
-    const bySubject = input.subjects.indexOf(a.subject) - input.subjects.indexOf(b.subject);
-    if (bySubject !== 0) return bySubject;
-    return lines.indexOf(a.line) - lines.indexOf(b.line);
-  });
+  eligible.sort(compareEligible(input, schedule, reflagged, tier, lines));
 
   return { schedule, reclaimed, busy, unparked, eligible, restandard, rechanged, reflagged, parked, lines, tier };
 }

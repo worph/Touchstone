@@ -146,47 +146,8 @@ export class StoreDocReader {
       if (!res.ok) throw new StoreDocError(`GitHub answered HTTP ${res.status} for ${path}`);
 
       const payload: unknown = await res.json();
-
-      if (Array.isArray(payload)) {
-        const rows = payload as { name?: string; type?: string; size?: number }[];
-        return {
-          kind: 'dir',
-          path,
-          entries: rows
-            .filter((r) => typeof r.name === 'string')
-            .map((r) => ({
-              name: r.name!,
-              type: r.type === 'dir' ? 'dir' : 'file',
-              ...(typeof r.size === 'number' && r.type !== 'dir' ? { bytes: r.size } : {}),
-            })),
-        };
-      }
-
-      const row = (payload ?? {}) as { type?: string; size?: number; content?: string; encoding?: string };
-      if (row.type !== 'file') {
-        throw new StoreDocError(`${path} is a ${row.type ?? 'thing'}, not a file this can read`);
-      }
-
-      const cap = this.opts.maxBytes ?? MAX_BYTES;
-      const claimed = typeof row.size === 'number' ? row.size : 0;
-      if (claimed > cap) {
-        throw new StoreDocError(`${path} is ${claimed} bytes and the limit is ${cap}`);
-      }
-      if (row.encoding !== 'base64' || typeof row.content !== 'string') {
-        throw new StoreDocError(`GitHub returned no readable content for ${path}`);
-      }
-
-      const buf = Buffer.from(row.content, 'base64');
-      // Checked against what arrived, not against what was claimed — the same reason
-      // `trialstore.ts` checks twice.
-      if (buf.byteLength > cap) {
-        throw new StoreDocError(`${path} is ${buf.byteLength} bytes and the limit is ${cap}`);
-      }
-      if (buf.includes(0)) {
-        throw new StoreDocError(`${path} is a binary file, so there is nothing to read out of it`);
-      }
-
-      return { kind: 'file', path, bytes: buf.byteLength, text: buf.toString('utf8') };
+      if (Array.isArray(payload)) return dirDoc(path, payload);
+      return fileDoc(path, payload, this.opts.maxBytes ?? MAX_BYTES);
     } catch (err) {
       if (err instanceof StoreDocError) throw err;
       const message = err instanceof Error ? err.message : String(err);
@@ -199,4 +160,51 @@ export class StoreDocReader {
 
 function keyOf(origin: StoreOrigin, path: string): string {
   return `${origin.repo}@${origin.ref}/${path}`;
+}
+
+/** A directory's contents-API answer, as the entries a reader can pick from. */
+function dirDoc(path: string, payload: unknown[]): StoreListing {
+  const rows = payload as { name?: string; type?: string; size?: number }[];
+  return {
+    kind: 'dir',
+    path,
+    entries: rows
+      .filter((r) => typeof r.name === 'string')
+      .map((r) => ({
+        name: r.name!,
+        type: r.type === 'dir' ? 'dir' : 'file',
+        ...(typeof r.size === 'number' && r.type !== 'dir' ? { bytes: r.size } : {}),
+      })),
+  };
+}
+
+/**
+ * A file's contents-API answer, decoded — or a `StoreDocError` saying why it cannot be read:
+ * not a file, over `cap`, no base64 content, or binary.
+ */
+function fileDoc(path: string, payload: unknown, cap: number): StoreFile {
+  const row = (payload ?? {}) as { type?: string; size?: number; content?: string; encoding?: string };
+  if (row.type !== 'file') {
+    throw new StoreDocError(`${path} is a ${row.type ?? 'thing'}, not a file this can read`);
+  }
+
+  const claimed = typeof row.size === 'number' ? row.size : 0;
+  if (claimed > cap) {
+    throw new StoreDocError(`${path} is ${claimed} bytes and the limit is ${cap}`);
+  }
+  if (row.encoding !== 'base64' || typeof row.content !== 'string') {
+    throw new StoreDocError(`GitHub returned no readable content for ${path}`);
+  }
+
+  const buf = Buffer.from(row.content, 'base64');
+  // Checked against what arrived, not against what was claimed — the same reason
+  // `trialstore.ts` checks twice.
+  if (buf.byteLength > cap) {
+    throw new StoreDocError(`${path} is ${buf.byteLength} bytes and the limit is ${cap}`);
+  }
+  if (buf.includes(0)) {
+    throw new StoreDocError(`${path} is a binary file, so there is nothing to read out of it`);
+  }
+
+  return { kind: 'file', path, bytes: buf.byteLength, text: buf.toString('utf8') };
 }

@@ -421,29 +421,7 @@ export class SubjectRegistry {
       }
       if (!Array.isArray(tree)) throw new Error('not a tree');
 
-      const prefix = `${origin.apps_path.replace(/^\/+|\/+$/g, '')}/`;
-      const suffix = `/${SUBJECT_FILE}`;
-      const compose: Record<string, string> = {};
-      const seeds: Record<string, SeedBlob[]> = {};
-      for (const entry of tree as { path?: unknown; type?: unknown; sha?: unknown }[]) {
-        if (entry?.type !== 'blob') continue;
-        const p = typeof entry.path === 'string' ? entry.path : '';
-        if (!p.startsWith(prefix)) continue;
-        if (typeof entry.sha !== 'string' || entry.sha === '') continue;
-        const rest = p.slice(prefix.length);
-        const slash = rest.indexOf('/');
-        if (slash <= 0) continue;
-        const name = rest.slice(0, slash);
-        const inApp = rest.slice(slash + 1);
-        // Exactly `<apps_path>/<App>/docker-compose.yml` — not one nested deeper, which would
-        // key the app to a file the audit never reads.
-        if (`/${inApp}` === suffix) compose[name] = entry.sha;
-        else if (inApp.startsWith(`${SEED_DIR}/`)) (seeds[name] ??= []).push({ path: inApp, sha: entry.sha });
-      }
-      // An app with seed files and no compose has nothing to audit and gets no version.
-      const out: Record<string, string> = {};
-      for (const [name, sha] of Object.entries(compose)) out[name] = appVersion(sha, seeds[name] ?? []);
-      return out;
+      return versionsFromTree(tree, origin.apps_path);
     } catch (err) {
       this.opts.events?.log({
         level: 'warn',
@@ -570,4 +548,34 @@ export class SubjectRegistry {
       console.error('could not write registry.json', err);
     }
   }
+}
+
+/**
+ * Every app's version, from the entries of a recursive git tree: each app's compose blob folded
+ * with the blobs of its seed directory by `appVersion`.
+ */
+function versionsFromTree(tree: unknown[], appsPath: string): Record<string, string> {
+  const prefix = `${appsPath.replace(/^\/+|\/+$/g, '')}/`;
+  const suffix = `/${SUBJECT_FILE}`;
+  const compose: Record<string, string> = {};
+  const seeds: Record<string, SeedBlob[]> = {};
+  for (const entry of tree as { path?: unknown; type?: unknown; sha?: unknown }[]) {
+    if (entry?.type !== 'blob') continue;
+    const p = typeof entry.path === 'string' ? entry.path : '';
+    if (!p.startsWith(prefix)) continue;
+    if (typeof entry.sha !== 'string' || entry.sha === '') continue;
+    const rest = p.slice(prefix.length);
+    const slash = rest.indexOf('/');
+    if (slash <= 0) continue;
+    const name = rest.slice(0, slash);
+    const inApp = rest.slice(slash + 1);
+    // Exactly `<apps_path>/<App>/docker-compose.yml` — not one nested deeper, which would
+    // key the app to a file the audit never reads.
+    if (`/${inApp}` === suffix) compose[name] = entry.sha;
+    else if (inApp.startsWith(`${SEED_DIR}/`)) (seeds[name] ??= []).push({ path: inApp, sha: entry.sha });
+  }
+  // An app with seed files and no compose has nothing to audit and gets no version.
+  const out: Record<string, string> = {};
+  for (const [name, sha] of Object.entries(compose)) out[name] = appVersion(sha, seeds[name] ?? []);
+  return out;
 }

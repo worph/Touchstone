@@ -1064,32 +1064,7 @@ export class Runner {
       // would answer the same question by guesswork and look identical in the archive.
       const ref: ExecutorRef | null = file ? await this.opts.protocols?.executor(file) ?? null : null;
 
-      const run: ScriptRun = ref
-        ? await runScript({
-            path: ref.path,
-            input: {
-              subject: ctx.appName,
-              origin: ctx.origin ?? null,
-              section: section.id,
-              subject_ref: ctx.subjectRef,
-              repo: ctx.store.repo,
-              ref: ctx.store.ref,
-              apps_path: ctx.store.apps_path,
-              compose: ctx.compose ?? null,
-              policy: section.policy,
-            },
-            ...(this.opts.scriptTimeoutMs ? { timeoutMs: this.opts.scriptTimeoutMs } : {}),
-          })
-        : {
-            ok: false,
-            reason: 'spawn',
-            detail:
-              section.executor.kind === 'invalid'
-                ? `\`${section.executor.raw}\` is not a name this app will run — an executor is a \`*.sh\` beside the protocol, with no path`
-                : `no such file in the protocol directory`,
-            stderr: '',
-            ms: 0,
-          };
+      const run = await this.scriptRunFor(section, ref, ctx);
 
       const assay = assayFromScript({
         subject: ctx.appName,
@@ -1122,6 +1097,44 @@ export class Runner {
       out.push(assay);
     }
     return out;
+  }
+
+  /**
+   * One section's script run — or, when there is no executor we would run, the `spawn`
+   * failure that records why, so both reach `assayFromScript` the same way.
+   */
+  private async scriptRunFor(
+    section: ProtocolSection,
+    ref: ExecutorRef | null,
+    ctx: { appName: string; origin?: string; store: OriginEntry; subjectRef: string; compose?: string },
+  ): Promise<ScriptRun> {
+    if (!ref) {
+      return {
+        ok: false,
+        reason: 'spawn',
+        detail:
+          section.executor.kind === 'invalid'
+            ? `\`${section.executor.raw}\` is not a name this app will run — an executor is a \`*.sh\` beside the protocol, with no path`
+            : `no such file in the protocol directory`,
+        stderr: '',
+        ms: 0,
+      };
+    }
+    return runScript({
+      path: ref.path,
+      input: {
+        subject: ctx.appName,
+        origin: ctx.origin ?? null,
+        section: section.id,
+        subject_ref: ctx.subjectRef,
+        repo: ctx.store.repo,
+        ref: ctx.store.ref,
+        apps_path: ctx.store.apps_path,
+        compose: ctx.compose ?? null,
+        policy: section.policy,
+      },
+      ...(this.opts.scriptTimeoutMs ? { timeoutMs: this.opts.scriptTimeoutMs } : {}),
+    });
   }
 
   /**
