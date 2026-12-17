@@ -217,6 +217,77 @@ export function buildPrompt(input: {
 }
 
 /**
+ * What the model is shown this round. The status and the history are read every round, not
+ * once per turn.
+ *
+ * A turn lasts up to two minutes and its own `run_assay` changes the answer, so a block
+ * captured before the first round describes an app that no longer exists by the third.
+ * It is an in-process read of state already in memory; the cost is nothing and the
+ * alternative is the model reasoning from a status that its own last call invalidated.
+ */
+async function roundPrompt(
+  template: string,
+  opts: TurnOptions,
+  round: { callsUsed: number; maxCalls: number; msLeft: number; context: string },
+): Promise<string> {
+  const status = opts.status ? await opts.status().catch(() => 'unavailable') : 'unavailable';
+  const history = await opts.threads.list(opts.threadId, HISTORY_MESSAGES);
+  return buildPrompt({ template, history, message: opts.message, status, ...round });
+}
+
+type WriteRow = (row: Parameters<ChatThreads['append']>[0]) => Promise<unknown>;
+
+/** A step is a row whatever its outcome; a refused one is also an event. */
+async function recordStep(
+  call: NonNullable<Answer['call']>,
+  step: StepResult,
+  write: WriteRow,
+  opts: TurnOptions,
+): Promise<void> {
+  await write({
+    threadId: opts.threadId,
+    role: 'tool',
+    content: step.text,
+    toolName: call.tool,
+    toolInput: call.input,
+    ok: step.ok,
+  });
+  if (step.ok) return;
+  opts.events?.log({
+    level: 'warn',
+    code: 'CHAT_TOOL_FAILED',
+    message: 'A tool the assistant called did not do what it asked',
+    detail: { tool: call.tool, error: step.text.slice(0, 500) },
+  });
+}
+
+/**
+ * The answer a turn owes when it cannot finish: the work it did, if any, and why it stopped
+ * (see `lastGood` in `runTurn`).
+ */
+async function reportFailure(
+  failure: string,
+  lastGood: string | null,
+  calls: number,
+  write: WriteRow,
+  opts: TurnOptions,
+): Promise<void> {
+  opts.events?.log({
+    level: 'error',
+    code: 'CHAT_TURN_FAILED',
+    message: 'The assistant could not finish answering',
+    detail: { calls, error: failure },
+  });
+  await write({
+    threadId: opts.threadId,
+    role: 'assistant',
+    content: lastGood
+      ? `${lastGood}\n\n(I stopped there: ${failure}.)`
+      : `I could not finish that: ${failure}.`,
+  });
+}
+
+/**
  * One turn, start to finish. Resolves when there is nothing left to say.
  *
  * Never rejects for an ordinary failure — see the file docstring.
@@ -268,26 +339,7 @@ export async function runTurn(template: string, opts: TurnOptions): Promise<void
       break;
     }
 
-    /**
-     * Read every round, not once per turn.
-     *
-     * A turn lasts up to two minutes and its own `run_assay` changes the answer, so a block
-     * captured before the first round describes an app that no longer exists by the third.
-     * It is an in-process read of state already in memory; the cost is nothing and the
-     * alternative is the model reasoning from a status that its own last call invalidated.
-     */
-    const status = opts.status ? await opts.status().catch(() => 'unavailable') : 'unavailable';
-    const history = await opts.threads.list(opts.threadId, HISTORY_MESSAGES);
-    const prompt = buildPrompt({
-      template,
-      history,
-      message: opts.message,
-      status,
-      callsUsed: calls,
-      maxCalls,
-      msLeft,
-      context,
-    });
+    const prompt = await roundPrompt(template, opts, { callsUsed: calls, maxCalls, msLeft, context });
 
     let answer: Answer;
     try {
@@ -312,38 +364,9 @@ export async function runTurn(template: string, opts: TurnOptions): Promise<void
     calls++;
 
     const step = await dispatch(answer.call, ctx);
-    await write({
-      threadId: opts.threadId,
-      role: 'tool',
-      content: step.text,
-      toolName: answer.call.tool,
-      toolInput: answer.call.input,
-      ok: step.ok,
-    });
+    await recordStep(answer.call, step, write, opts);
     if (step.ok) lastGood = step.text;
-    if (!step.ok) {
-      opts.events?.log({
-        level: 'warn',
-        code: 'CHAT_TOOL_FAILED',
-        message: 'A tool the assistant called did not do what it asked',
-        detail: { tool: answer.call.tool, error: step.text.slice(0, 500) },
-      });
-    }
   }
 
-  if (failure) {
-    opts.events?.log({
-      level: 'error',
-      code: 'CHAT_TURN_FAILED',
-      message: 'The assistant could not finish answering',
-      detail: { calls, error: failure },
-    });
-    await write({
-      threadId: opts.threadId,
-      role: 'assistant',
-      content: lastGood
-        ? `${lastGood}\n\n(I stopped there: ${failure}.)`
-        : `I could not finish that: ${failure}.`,
-    });
-  }
+  if (failure) await reportFailure(failure, lastGood, calls, write, opts);
 }

@@ -168,6 +168,21 @@ export function resultOf(section: string, slug: string, rec: AssayRecord | null 
 const RANK: Record<string, number> = { critical: 3, major: 2, minor: 1 };
 const rankOf = (severity: string | null | undefined) => RANK[severity ?? ''] ?? 0;
 
+/**
+ * What a failed requirement regressed from, or null when it did not regress (D7′): it
+ * passed before, failed less severely, or was never judged under the same standard revision.
+ */
+function regressedFrom(
+  was: BaselineSection['requirements'][string] | undefined,
+  severity: string | null | undefined,
+  sameStandard: boolean,
+): string | null {
+  if (!was) return sameStandard ? 'absent' : null;
+  if (was.verdict !== 'fail') return was.verdict;
+  if (rankOf(severity) > rankOf(was.severity)) return was.severity ?? 'fail';
+  return null;
+}
+
 /** Every failing requirement across a subject's current sections, most severe first. */
 export function findingsOf(sections: Record<string, AssayRecord | null>, scoring: ReadonlySet<string>): FindingRow[] {
   const rank = RANK;
@@ -234,11 +249,7 @@ export function regressionsOf(
     if (!sameStandard) stale.push(section);
     for (const r of rec.meta.requirements ?? []) {
       if (r.verdict !== 'fail') continue;
-      const was = base.requirements[r.id];
-      let from: string | null = null;
-      if (!was) from = sameStandard ? 'absent' : null;
-      else if (was.verdict !== 'fail') from = was.verdict;
-      else if (rankOf(r.severity) > rankOf(was.severity)) from = was.severity ?? 'fail';
+      const from = regressedFrom(base.requirements[r.id], r.severity, sameStandard);
       if (from === null) continue;
       regressions.push({
         section,

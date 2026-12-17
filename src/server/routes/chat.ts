@@ -14,7 +14,7 @@
  *   stream is only a faster way to watch it being written.
  */
 
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 
 import { runTurn } from '../chat/loop.js';
 import type { ChatToolContext } from '../chat/registry.js';
@@ -45,6 +45,47 @@ export interface ChatRoutesOptions {
 
 /** Ping often enough that no proxy between here and the browser calls the socket idle. */
 const HEARTBEAT_MS = 15_000;
+
+/**
+ * Hijack the reply into an event stream. `frame` writes one event while the browser is still
+ * listening; `close` stops the heartbeat and ends the stream if it is still open.
+ */
+function openEventStream(reply: FastifyReply): {
+  frame: (event: string, data: unknown) => void;
+  close: () => void;
+} {
+  reply.hijack();
+  const raw = reply.raw;
+  raw.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    // Tell any reverse proxy not to buffer it, or the stream arrives all at once at the end.
+    'x-accel-buffering': 'no',
+  });
+
+  let open = true;
+  const frame = (event: string, data: unknown) => {
+    if (!open) return;
+    raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  const beat = setInterval(() => {
+    if (open) raw.write(': ping\n\n');
+  }, HEARTBEAT_MS);
+
+  // Only stop *writing*; the turn keeps going and keeps recording.
+  raw.on('close', () => {
+    open = false;
+    clearInterval(beat);
+  });
+
+  const close = () => {
+    clearInterval(beat);
+    if (open) raw.end();
+  };
+  return { frame, close };
+}
 
 const routes: FastifyPluginAsync<ChatRoutesOptions> = async (app, options) => {
   const threads = options.threads;
@@ -110,32 +151,7 @@ const routes: FastifyPluginAsync<ChatRoutesOptions> = async (app, options) => {
     }
     inFlight.add(thread.id);
 
-    reply.hijack();
-    const raw = reply.raw;
-    raw.writeHead(200, {
-      'content-type': 'text/event-stream',
-      'cache-control': 'no-cache, no-transform',
-      connection: 'keep-alive',
-      // Tell any reverse proxy not to buffer it, or the stream arrives all at once at the end.
-      'x-accel-buffering': 'no',
-    });
-
-    let open = true;
-    const frame = (event: string, data: unknown) => {
-      if (!open) return;
-      raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    };
-
-    const beat = setInterval(() => {
-      if (open) raw.write(': ping\n\n');
-    }, HEARTBEAT_MS);
-
-    // Only stop *writing*; the turn keeps going and keeps recording.
-    raw.on('close', () => {
-      open = false;
-      clearInterval(beat);
-    });
-
+    const { frame, close } = openEventStream(reply);
     frame('open', { thread_id: thread.id });
     try {
       await runTurn(options.template, {
@@ -157,8 +173,7 @@ const routes: FastifyPluginAsync<ChatRoutesOptions> = async (app, options) => {
       frame('error', { error: err instanceof Error ? err.message : String(err) });
     } finally {
       inFlight.delete(thread.id);
-      clearInterval(beat);
-      if (open) raw.end();
+      close();
     }
   });
 };

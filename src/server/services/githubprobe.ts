@@ -110,25 +110,29 @@ export class GitHubProbe {
     const blocking = problems.length > 0;
     if (blocking) status.state = 'failing';
     this.last = status;
+    this.alertFor(status, client.repo);
+    return status;
+  }
 
-    if (blocking) {
+  /** Open `github.auth` for a blocking problem or a missing label, or resolve it. */
+  private alertFor(status: GitHubStatus, repo: string): void {
+    if (status.state === 'failing') {
       this.opts.alerts?.open({
         key: 'github.auth',
         title: 'The workshop cannot use its GitHub token',
-        detail: problems.join('; '),
+        detail: status.problems.join('; '),
         impact: 'Nothing can be submitted. Authoring and validation still run.',
       });
     } else if (status.label === false) {
       this.opts.alerts?.open({
         key: 'github.auth',
-        title: `The "${WORKSHOP_LABEL}" label does not exist on ${client.repo}`,
+        title: `The "${WORKSHOP_LABEL}" label does not exist on ${repo}`,
         detail: `Create it once by hand. Until then pull requests are opened unlabelled.`,
         impact: 'Pull requests still open; they are just not labelled.',
       });
     } else {
       this.opts.alerts?.resolve('github.auth', 'The workshop\'s GitHub token works');
     }
-    return status;
   }
 
   /** Whether a submission may proceed. A missing label does not block. */
