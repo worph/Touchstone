@@ -38,6 +38,7 @@ describe('wishBucket', () => {
 
   it('delivered is done once offered, a PR not yet in the store is in progress', () => {
     expect(wishBucket({ ...base, offered: true, memory: mem('pushed') }, false, now)).toBe('done');
+    expect(wishBucket({ ...base, offered: true, memory: mem('pr_opened') }, false, now)).toBe('done');
     expect(wishBucket({ ...base, memory: mem('pushed') }, false, now)).toBe('done');
     expect(wishBucket({ ...base, memory: mem('pr_opened') }, false, now)).toBe('in_progress');
   });
