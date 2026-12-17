@@ -25,7 +25,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 
-import { wishStatus, type CandidateRow, type PrMergeable, type ProposalDetail, type ProposalPr, type ProposalSummary, type WorkshopView } from '@shared/workshop';
+import {
+  WISH_BUCKETS,
+  wishBucket,
+  wishStatus,
+  type CandidateRow,
+  type PrMergeable,
+  type ProposalDetail,
+  type ProposalPr,
+  type ProposalSummary,
+  type WishBucket,
+  type WorkshopView,
+} from '@shared/workshop';
 import { ErrorState, Loading, Notice } from '../components/Ui';
 import {
   armWorkshop,
@@ -358,38 +369,7 @@ export default function Workshop() {
       </section>
       ) : null}
 
-      {tab === 'wishlist' ? (
-      <section className="act-section">
-        {v.wishlist.length === 0 ? (
-          <div className="act-quiet">
-            No wishes. Add one file per app to <code>data/wishlist/</code> — see <code>_example.md</code> there.
-          </div>
-        ) : (
-          <div className="env">
-            {v.wishlist.map((w) => (
-              <div key={w.file} className="env-row auto-row" data-state={w.problem || w.offered || w.delisted ? 'parked' : 'waiting'}>
-                <span className="auto-pos">{w.order ?? ''}</span>
-                <span className="env-name">{w.name || w.file}</span>
-                <span className="env-status">{wishStatus(w)}</span>
-                <span className="env-note">
-                  <code>{w.file}</code> · {w.image}
-                  {w.problem ? ` — ${w.problem}` : ''}
-                  {w.memory ? ` — tried ${since(w.memory.last_attempt_at)}` : ''}
-                  {w.memory?.reason ? <>: <Reason text={w.memory.reason} /></> : null}
-                </span>
-                <span className="auto-flag">
-                  {w.memory ? (
-                    <button className="btn btn--sm" type="button" title={RETRY_TITLE} onClick={() => void act(() => forgetTask(`wish:${w.file}`))}>
-                      Retry
-                    </button>
-                  ) : null}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-      ) : null}
+      {tab === 'wishlist' ? <Wishlist v={v} onAct={act} /> : null}
 
       {tab === 'history' ? (
       <section className="act-section">
@@ -401,6 +381,171 @@ export default function Workshop() {
       </section>
       ) : null}
     </div>
+  );
+}
+
+const BUCKET_WORD: Record<WishBucket, string> = {
+  in_progress: 'In progress',
+  waiting: 'Waiting',
+  blocked: 'Blocked',
+  done: 'Done',
+  skipped: 'Not needed',
+};
+
+const BUCKET_TITLE: Record<WishBucket, string> = {
+  in_progress: 'A proposal is being authored or validated, or its pull request is open and not yet in the store.',
+  waiting: 'Not tried yet, or due for another try. The workshop picks these when armed and the queue is quiet.',
+  blocked: 'The last attempt did not deliver and waits for the wish file or the standard to change, or the file is unusable. Retry tries again anyway.',
+  done: 'Added to the store by the workshop.',
+  skipped: 'A store already offered this app without the workshop, or it was delisted.',
+};
+
+type WishFilter = WishBucket | 'all';
+
+/**
+ * The wishlist as a backlog: one bar saying how much is done, in progress, blocked and left,
+ * whose segments are also the filter (`?wish=` so a link opens one). Rows are grouped in
+ * bucket order, and a waiting wish shows its place in the workshop's queue.
+ */
+function Wishlist({ v, onAct }: { v: WorkshopView; onAct: (w: () => Promise<unknown>) => Promise<void> }) {
+  const [params, setParams] = useSearchParams();
+  const raw = params.get('wish');
+  const filter: WishFilter = raw && (WISH_BUCKETS as readonly string[]).includes(raw) ? (raw as WishBucket) : 'all';
+
+  const activeWish = new Set(v.proposals.filter((p) => ACTIVE.has(p.state) && p.wish_file).map((p) => p.wish_file!));
+  const eligible = v.candidates.filter((c) => c.eligible);
+  const position = new Map(eligible.map((c, i) => [c.wish_file, i + 1] as const));
+  const candidate = new Map(v.candidates.filter((c) => c.wish_file).map((c) => [c.wish_file!, c] as const));
+  const now = new Date();
+
+  const rows = v.wishlist
+    .map((w) => ({ w, bucket: wishBucket(w, activeWish.has(w.file), now), pos: position.get(w.file) }))
+    .sort(
+      (a, b) =>
+        WISH_BUCKETS.indexOf(a.bucket) - WISH_BUCKETS.indexOf(b.bucket) ||
+        (a.pos ?? Infinity) - (b.pos ?? Infinity) ||
+        (b.w.memory?.last_attempt_at ?? '').localeCompare(a.w.memory?.last_attempt_at ?? '') ||
+        (a.w.name || a.w.file).localeCompare(b.w.name || b.w.file),
+    );
+  const counts = Object.fromEntries(WISH_BUCKETS.map((b) => [b, 0])) as Record<WishBucket, number>;
+  for (const r of rows) counts[r.bucket]++;
+  const shown = filter === 'all' ? rows : rows.filter((r) => r.bucket === filter);
+  const total = rows.length;
+
+  const pick = (f: WishFilter) =>
+    setParams(
+      (p) => {
+        if (f === 'all' || f === filter) p.delete('wish');
+        else p.set('wish', f);
+        return p;
+      },
+      { replace: true },
+    );
+
+  if (total === 0) {
+    return (
+      <section className="act-section">
+        <div className="act-quiet">
+          No wishes. Add one file per app to <code>data/wishlist/</code> — see <code>_example.md</code> there.
+        </div>
+      </section>
+    );
+  }
+
+  const live = WISH_BUCKETS.filter((b) => b !== 'skipped').reduce((n, b) => n + counts[b], 0);
+  // Why the waiting pile is not moving, when the reason is one of the page's own switches.
+  const stall =
+    counts.waiting === 0
+      ? null
+      : !v.armed
+        ? 'waiting wishes move only when proposed — the workshop is disarmed'
+        : !v.quota.allowed
+          ? `daily quota used, next slot ${until(v.quota.next_slot_at)}`
+          : null;
+  return (
+    <section className="act-section">
+      <div className="wish-summary">
+        <div className="wish-lede">
+          <strong>{counts.done}</strong> of {live} added
+          {counts.skipped ? <span className="wish-aside"> · {counts.skipped} not needed</span> : null}
+          {stall ? <span className="wish-aside"> · {stall}</span> : null}
+        </div>
+        <div className="wish-bar" role="img" aria-label={WISH_BUCKETS.map((b) => `${counts[b]} ${BUCKET_WORD[b].toLowerCase()}`).join(', ')}>
+          {WISH_BUCKETS.map((b) =>
+            counts[b] ? (
+              <span
+                key={b}
+                className="wish-seg"
+                data-bucket={b}
+                data-dim={filter !== 'all' && filter !== b ? 'true' : undefined}
+                style={{ flexGrow: counts[b] }}
+                title={`${counts[b]} ${BUCKET_WORD[b].toLowerCase()}`}
+                onClick={() => pick(b)}
+              />
+            ) : null,
+          )}
+        </div>
+        <div className="wish-chips" role="group" aria-label="Show">
+          <button type="button" className="wish-chip" aria-pressed={filter === 'all'} onClick={() => pick('all')}>
+            All <span className="act-count">{total}</span>
+          </button>
+          {WISH_BUCKETS.map((b) => (
+            <button
+              key={b}
+              type="button"
+              className="wish-chip"
+              data-bucket={b}
+              aria-pressed={filter === b}
+              title={BUCKET_TITLE[b]}
+              disabled={counts[b] === 0}
+              onClick={() => pick(b)}
+            >
+              <span className="wish-dot" aria-hidden="true" />
+              {BUCKET_WORD[b]} <span className="act-count">{counts[b]}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {shown.length === 0 ? (
+        <div className="act-quiet">Nothing {BUCKET_WORD[filter as WishBucket].toLowerCase()}.</div>
+      ) : (
+        <div className="env">
+          {shown.map(({ w, bucket, pos }) => {
+            const c = candidate.get(w.file);
+            const why = bucket === 'waiting' && c && !c.eligible ? c.reasons[0] : undefined;
+            return (
+              <div key={w.file} className="env-row auto-row wish-row" data-bucket={bucket}>
+                <span className="auto-pos" title={pos ? `Place in the workshop's queue` : undefined}>
+                  {pos ? `#${pos}` : ''}
+                </span>
+                <span className="env-name">{w.name || w.file}</span>
+                <span className="env-status">
+                  <span className="wish-dot" aria-hidden="true" /> {bucket === 'waiting' && w.memory ? 'due again' : wishStatus(w)}
+                </span>
+                <span className="env-note">
+                  <code>{w.file}</code> · {w.image}
+                  {w.problem ? ` — ${w.problem}` : ''}
+                  {why ? ` — ${why}` : ''}
+                  {w.memory ? ` — tried ${since(w.memory.last_attempt_at)}` : ''}
+                  {w.memory && bucket === 'waiting' && w.memory.input_sha !== w.sha256 ? ' (the wish file changed since)' : ''}
+                  {w.memory && bucket === 'waiting' ? ` — last time ${w.memory.outcome.replace(/_/g, ' ')}` : ''}
+                  {w.memory?.retry_after && bucket === 'blocked' ? `, again ${until(w.memory.retry_after)}` : ''}
+                  {w.memory?.reason ? <>: <Reason text={w.memory.reason} /></> : null}
+                </span>
+                <span className="auto-flag">
+                  {w.memory && bucket === 'blocked' ? (
+                    <button className="btn btn--sm" type="button" title={RETRY_TITLE} onClick={() => void onAct(() => forgetTask(`wish:${w.file}`))}>
+                      Retry
+                    </button>
+                  ) : null}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }
 

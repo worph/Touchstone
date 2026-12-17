@@ -876,8 +876,14 @@ fast-forwarding the store's branch (docs/auto-app-pr.md §14).
   reasons. **Propose** queues one now; **Retry** forgets a parked attempt so it becomes
   eligible again. Candidates, Wishlist and History are tabs under State and In flight,
   linkable with `?tab=candidates|wishlist|history`.
-- **Wishlist** — one row per `data/wishlist/*.md`, with what is wrong with the file or what
-  became of its last attempt. The page never writes a wish.
+- **Wishlist** — the wishlist as a backlog. A summary line (*N of M added*, and why the
+  waiting pile is not moving when it is the switch or the quota) over one bar split into
+  **In progress**, **Waiting**, **Blocked**, **Done** and **Not needed** (`wishBucket` in
+  `shared/workshop.ts`); the bar segments and the chips under it filter the list
+  (`?wish=<bucket>`). Rows come grouped in that order, a waiting wish with its place in the
+  workshop's queue (`#N`) or the reason it is not eligible, a blocked one with what became
+  of its last attempt and **Retry**. A wish whose file changed since a failed attempt is
+  *waiting* (*due again*), as the candidates rule has it. The page never writes a wish.
 - **History** — finished proposals, with the reason a failed one stopped. A pushed one links
   its commit and carries **Revert** (with confirmation), which puts the app's directory back as
   it was before the push and is refused if anybody changed it since. A reverted one reads

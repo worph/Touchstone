@@ -64,7 +64,7 @@
 import { standardLabel } from '../../shared/standard.js';
 import { blockedReasonClause, outcomeClause, type EventLevel, type EventRecord } from '../../shared/activity.js';
 import { lineDiff, type Diff } from '../../shared/linediff.js';
-import { wishStatus } from '../../shared/workshop.js';
+import { WISH_BUCKETS, wishBucket, wishStatus, type WishBucket } from '../../shared/workshop.js';
 import type { Revision } from '../../shared/standard.js';
 import {
   asSubjectKey,
@@ -87,6 +87,7 @@ import type { Protocol, ProtocolStore } from '../store/protocols.js';
 import type { SubjectRegistry } from '../store/registry.js';
 import type { RevisionStore } from '../store/revisions.js';
 import { isAppDirName } from '../store/trials.js';
+import { ACTIVE_STATES } from '../store/workshop.js';
 import { StoreDocError, type StoreDocReader } from '../services/storedoc.js';
 import type { RunLedger } from '../services/ledger.js';
 import type { AlertStore } from '../services/alerts.js';
@@ -1509,7 +1510,13 @@ export const CHAT_TOOLS: ChatTool[] = [
         for (const c of cands) lines.push(`  ${c.label}: ${c.eligible ? 'eligible' : c.reasons.join('; ')}`);
       }
       if (v.wishlist.length > 0) {
-        lines.push('', 'Wishlist:');
+        const activeWish = new Set(v.proposals.filter((p) => ACTIVE_STATES.includes(p.state) && p.wish_file).map((p) => p.wish_file!));
+        const counts = new Map<WishBucket, number>();
+        for (const w of v.wishlist) {
+          const b = wishBucket(w, activeWish.has(w.file));
+          counts.set(b, (counts.get(b) ?? 0) + 1);
+        }
+        lines.push('', `Wishlist: ${WISH_BUCKETS.map((b) => `${counts.get(b) ?? 0} ${b.replace('_', ' ')}`).join(', ')}`);
         for (const w of v.wishlist) {
           lines.push(`  ${w.file} → ${w.name}${w.problem ? ` — ${w.problem}` : ''}${!w.problem && (w.offered || w.delisted) ? ` — ${wishStatus(w)}` : ''}${w.memory ? ` — last tried ${w.memory.last_attempt_at.slice(0, 10)}: ${w.memory.outcome}${w.memory.reason ? ` (${w.memory.reason})` : ''}` : ''}`);
         }

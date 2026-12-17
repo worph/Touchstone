@@ -274,6 +274,41 @@ export function wishStatus(w: Pick<WishRow, 'problem' | 'offered' | 'delisted' |
   return w.memory ? w.memory.outcome.replace(/_/g, ' ') : 'not tried';
 }
 
+/**
+ * Where a wish sits in the backlog — the Wishlist tab's summary and filter, and the chat's
+ * count line. Coarser than `wishStatus` on purpose: five answers to "what is left to do".
+ *
+ * - `in_progress` — a live proposal for it, or a pull request opened and not yet in the store.
+ * - `waiting` — never tried, or due again: the wish file changed since, or `retry_after` passed.
+ * - `blocked` — the file is unusable, or the last attempt ended without delivering and waits
+ *   for its input to change (`cannot`, failed validation, closed, reverted …). Retry is the
+ *   operator's way out.
+ * - `done` — delivered by the workshop (pushed, or its PR is now in the store).
+ * - `skipped` — a store already had it without the workshop, or it was delisted: nothing to add.
+ */
+export type WishBucket = 'in_progress' | 'waiting' | 'blocked' | 'done' | 'skipped';
+
+export const WISH_BUCKETS: readonly WishBucket[] = ['in_progress', 'waiting', 'blocked', 'done', 'skipped'];
+
+export function wishBucket(
+  w: Pick<WishRow, 'problem' | 'offered' | 'delisted' | 'memory' | 'sha256'>,
+  active: boolean,
+  now: Date = new Date(),
+): WishBucket {
+  if (w.problem) return 'blocked';
+  if (active) return 'in_progress';
+  const delivered = w.memory?.outcome === 'pushed' || w.memory?.outcome === 'pr_opened';
+  if (w.offered) return delivered ? 'done' : 'skipped';
+  if (w.delisted) return 'skipped';
+  if (!w.memory) return 'waiting';
+  if (w.memory.outcome === 'pushed') return 'done';
+  if (w.memory.outcome === 'pr_opened') return 'in_progress';
+  // Memory parks a task only while its input is what was tried (`domain/workshop.ts` candidates).
+  if (w.memory.input_sha !== w.sha256) return 'waiting';
+  if (w.memory.retry_after && Date.parse(w.memory.retry_after) <= now.getTime()) return 'waiting';
+  return 'blocked';
+}
+
 /** The proposal in flight, for the shell strip and the queue. */
 export interface WorkshopLive {
   id: string;

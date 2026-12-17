@@ -1964,3 +1964,64 @@
 .usage-tbl-wrap { margin-top: 14px; overflow-x: auto; }
 @media (max-width: 720px) { .usage-tbl td, .usage-tbl th { padding-left: 6px; padding-right: 6px; } }
 .usage-tbl th { position: static; }
+
+/* The wishlist as a backlog (Workshop › Wishlist). One colour per bucket, set once as
+   --wish and read by the bar segment, the chip's dot and the row's status — so the bar and
+   the list it filters say the same thing. */
+[data-bucket='in_progress'] { --wish: var(--running); }
+[data-bucket='waiting']     { --wish: var(--unknown); }
+[data-bucket='blocked']     { --wish: var(--major); }
+[data-bucket='done']        { --wish: var(--ok); }
+[data-bucket='skipped']     { --wish: var(--border-2); }
+
+.wish-summary { display: grid; gap: 10px; margin-bottom: 14px; }
+.wish-lede { font-size: 14px; color: var(--fg-1); }
+.wish-lede strong { color: var(--fg); font-size: 18px; font-weight: 600; }
+.wish-aside { color: var(--fg-2); }
+.wish-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-2);
+}
+.wish-seg {
+  flex-basis: 0;
+  min-width: 4px;
+  background: var(--wish);
+  cursor: pointer;
+  transition: opacity 90ms ease;
+}
+.wish-seg[data-dim='true'] { opacity: 0.25; }
+.wish-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.wish-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-2);
+  border-radius: 999px;
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.wish-chip:hover:not(:disabled) { border-color: var(--border-3); color: var(--fg); }
+.wish-chip:disabled { opacity: 0.45; cursor: default; }
+.wish-chip[aria-pressed='true'] { background: var(--bg-3); border-color: var(--border-3); color: var(--fg); font-weight: 550; }
+.wish-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wish);
+  flex: none;
+}
+.wish-row .env-status { display: inline-flex; align-items: center; gap: 6px; }
+.wish-row[data-bucket='blocked'] .env-status { color: var(--major); }
+.wish-row[data-bucket='in_progress'] .env-status,
+.wish-row[data-bucket='in_progress'] .auto-pos { color: var(--running); }
+.wish-row[data-bucket='done'] .env-status { color: var(--ok); }
+.wish-row[data-bucket='skipped'] { color: var(--fg-2); }
