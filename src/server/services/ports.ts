@@ -119,22 +119,9 @@ export async function probeMcp(
       // matters: an empty surface will fail every call while looking up.
       return { status: 'unreachable', detail: 'the endpoint offers no tools', tools: 0, latencyMs };
     }
-    const hasExpected = !port.expectTool
-      ? undefined
-      : port.expectVia === 'beacon'
-        ? await aggregatorHas(port.url, port.expectTool, timeoutMs, fetchImpl)
-        : names.includes(port.expectTool);
-    if (hasExpected === false) {
-      return {
-        status: 'unreachable',
-        detail:
-          port.expectVia === 'beacon'
-            ? `the aggregator answers, but has not discovered ${port.expectTool}`
-            : `${port.expectTool} is not on this endpoint`,
-        tools: names.length,
-        hasExpected,
-        latencyMs,
-      };
+    const { hasExpected, detail } = await expectedToolCheck(port, names, timeoutMs, fetchImpl);
+    if (detail) {
+      return { status: 'unreachable', detail, tools: names.length, hasExpected, latencyMs };
     }
 
     // The surface is there. For a browser that is only half the question — see the header.
@@ -167,6 +154,27 @@ export async function probeMcp(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Is the port's `expectTool` reachable through it? `hasExpected` is `undefined` when nothing
+ * was expected or the aggregator could not tell; `detail` is set only when it is positively absent.
+ */
+async function expectedToolCheck(
+  port: PortConfig,
+  names: string[],
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+): Promise<{ hasExpected?: boolean; detail?: string }> {
+  if (!port.expectTool) return { hasExpected: undefined };
+  if (port.expectVia === 'beacon') {
+    const hasExpected = await aggregatorHas(port.url, port.expectTool, timeoutMs, fetchImpl);
+    if (hasExpected !== false) return { hasExpected };
+    return { hasExpected, detail: `the aggregator answers, but has not discovered ${port.expectTool}` };
+  }
+  const hasExpected = names.includes(port.expectTool);
+  if (hasExpected) return { hasExpected };
+  return { hasExpected, detail: `${port.expectTool} is not on this endpoint` };
 }
 
 /**

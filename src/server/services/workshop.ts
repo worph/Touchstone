@@ -828,19 +828,23 @@ export class Workshop {
       files = extractApp(zip, origin.apps_path, p.app);
     }
     await this.opts.store.setBase(p.id, files);
-    const patch: Partial<Proposal> = { base_sha: base, app_tree_sha: appTree };
-    if (p.kind !== 'wish' && p.subject) {
-      // What D7′ compares validation against: the subject as it stood when the base was pinned,
-      // so a verdict that lands mid-flight cannot move the bar the change is held to.
-      const state = await this.stateOf(p.subject);
-      const scoring = new Set((await this.sections()).filter((s) => s.scores).map((s) => s.id));
-      if (state) {
-        patch.baseline = baselineOf(state.sections, scoring);
-        if (p.kind === 'fix') patch.before_findings = findingsOf(state.sections, scoring);
-      }
+    const patch: Partial<Proposal> = { base_sha: base, app_tree_sha: appTree, ...(await this.kindPatch(p)) };
+    return this.opts.store.update(p.id, patch);
+  }
+
+  /** What the proposal's kind takes from its subject as it stood when the base was pinned. */
+  private async kindPatch(p: Proposal): Promise<Partial<Proposal>> {
+    if (p.kind === 'wish' || !p.subject) return {};
+    const patch: Partial<Proposal> = {};
+    // What D7′ compares validation against: the subject as it stood when the base was pinned,
+    // so a verdict that lands mid-flight cannot move the bar the change is held to.
+    const state = await this.stateOf(p.subject);
+    const scoring = new Set((await this.sections()).filter((s) => s.scores).map((s) => s.id));
+    if (state) {
+      patch.baseline = baselineOf(state.sections, scoring);
+      if (p.kind === 'fix') patch.before_findings = findingsOf(state.sections, scoring);
     }
-    if (p.kind === 'currency' && p.subject) {
-      const state = await this.stateOf(p.subject);
+    if (p.kind === 'currency') {
       const meta = state?.sections[this.opts.settings.currency_section]?.meta;
       const c = currencyOf(meta);
       const pinned = Array.isArray(meta?.rows)
@@ -849,7 +853,7 @@ export class Workshop {
       if (c.latest) patch.to_version = c.latest;
       patch.major = crossesMajor(pinned, c.latest);
     }
-    return this.opts.store.update(p.id, patch);
+    return patch;
   }
 
   private async stateOf(subject: SubjectKey): Promise<SubjectState | undefined> {

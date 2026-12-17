@@ -104,18 +104,9 @@ export function migrateLines(
   const out: Record<string, SubjectSchedule> = {};
   for (const [subject, row] of Object.entries(stored)) {
     if (!row) continue;
-    const { try_n, parked_at, claim, from_rollup, flagged_at, legacy } = row;
+    const { flagged_at, legacy } = row;
     const lines = renameCapabilityLines(row.lines);
-    const v1: LineSchedule | undefined =
-      try_n !== undefined || parked_at || claim || from_rollup
-        ? {
-            try_n: try_n ?? 0,
-            ...(parked_at ? { parked_at } : {}),
-            ...(claim ? { claim } : {}),
-            ...(from_rollup ? { from_rollup } : {}),
-          }
-        : undefined;
-    const body = legacy ?? v1;
+    const body = legacy ?? v1BodyOf(row);
 
     const next: Record<LineKey, LineSchedule> = { ...lines };
     if (body) for (const line of known) if (!next[line]) next[line] = { ...body };
@@ -130,6 +121,20 @@ export function migrateLines(
     };
   }
   return out;
+}
+
+/**
+ * The state a v1 row held for the only line there was, or `undefined` when it held none.
+ */
+function v1BodyOf(row: LegacySubjectSchedule): LineSchedule | undefined {
+  const { try_n, parked_at, claim, from_rollup } = row;
+  if (try_n === undefined && !parked_at && !claim && !from_rollup) return undefined;
+  return {
+    try_n: try_n ?? 0,
+    ...(parked_at ? { parked_at } : {}),
+    ...(claim ? { claim } : {}),
+    ...(from_rollup ? { from_rollup } : {}),
+  };
 }
 
 /**

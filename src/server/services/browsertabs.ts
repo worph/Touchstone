@@ -39,6 +39,31 @@ export interface CloseRunTabsInput {
   now?: () => number;
 }
 
+/** The pages the sidecar knows of, or `null` when it cannot be asked. */
+async function listPages(doFetch: typeof fetch, base: string): Promise<PageRow[] | null> {
+  try {
+    const res = await doFetch(`${base}/api/pages`, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    return ((await res.json()) as { pages?: PageRow[] }).pages ?? [];
+  } catch {
+    return null;
+  }
+}
+
+/** Close one page; whether it is gone. */
+async function closeTab(doFetch: typeof fetch, base: string, pageId: string): Promise<boolean> {
+  try {
+    const res = await doFetch(`${base}/api/pages/${encodeURIComponent(pageId)}`, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(5000),
+    });
+    // 410 is "already gone", which is what was asked for.
+    return res.ok || res.status === 410;
+  } catch {
+    return false;
+  }
+}
+
 export async function closeRunTabs(input: CloseRunTabsInput): Promise<{ closed: number; kept: number; failed: number }> {
   const doFetch = input.fetch ?? fetch;
   const now = input.now?.() ?? Date.now();
@@ -47,14 +72,8 @@ export async function closeRunTabs(input: CloseRunTabsInput): Promise<{ closed: 
   const result = { closed: 0, kept: 0, failed: 0 };
   if (Number.isNaN(since)) return result;
 
-  let pages: PageRow[];
-  try {
-    const res = await doFetch(`${base}/api/pages`, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return result;
-    pages = ((await res.json()) as { pages?: PageRow[] }).pages ?? [];
-  } catch {
-    return result;
-  }
+  const pages = await listPages(doFetch, base);
+  if (!pages) return result;
 
   for (const page of pages) {
     if (!(page.createdAt >= since)) continue;
@@ -62,17 +81,8 @@ export async function closeRunTabs(input: CloseRunTabsInput): Promise<{ closed: 
       result.kept += 1;
       continue;
     }
-    try {
-      const res = await doFetch(`${base}/api/pages/${encodeURIComponent(page.pageId)}`, {
-        method: 'DELETE',
-        signal: AbortSignal.timeout(5000),
-      });
-      // 410 is "already gone", which is what was asked for.
-      if (res.ok || res.status === 410) result.closed += 1;
-      else result.failed += 1;
-    } catch {
-      result.failed += 1;
-    }
+    if (await closeTab(doFetch, base, page.pageId)) result.closed += 1;
+    else result.failed += 1;
   }
 
   if (result.closed + result.kept + result.failed > 0) {
