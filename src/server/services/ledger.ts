@@ -224,20 +224,9 @@ export class RunLedger {
     if ('error' in found) return { ok: false, error: found.error };
     const run = found.run;
 
-    const id = String(input.id ?? '').trim();
-    if (!id) return { ok: false, error: 'id is required — call list_requirements for the canonical ids' };
-
-    const verdict = String(input.verdict ?? '').trim() as RequirementVerdict;
-    if (!['pass', 'fail', 'n-a', 'unverified'].includes(verdict)) {
-      return { ok: false, error: `verdict must be one of pass, fail, n-a, unverified (got "${input.verdict}")` };
-    }
-
-    const severity = normaliseSeverity(input.severity);
-    if (verdict === 'fail' && !severity) {
-      // The protocol gates on severity, not on counts. A fail without one cannot be scored,
-      // and guessing a tier here would be Touchstone judging.
-      return { ok: false, error: 'a fail must carry severity: Critical, Major or Minor' };
-    }
+    const valid = validateRequirement(input);
+    if ('error' in valid) return { ok: false, error: valid.error };
+    const { id, verdict, severity } = valid;
 
     const unlisted = !run.canonical.some((c) => c.id === id);
     const section = sectionFor(run, id, input.section);
@@ -326,6 +315,32 @@ export function normaliseSeverity(value: unknown): Severity | undefined {
   const v = String(value ?? '').trim().toLowerCase();
   if (v === 'critical' || v === 'major' || v === 'minor' || v === 'none') return v;
   return undefined;
+}
+
+/**
+ * The shape one recorded requirement must have, checked while the agent can still be told.
+ * Returns the cleaned fields, or the refusal in the words the agent sees.
+ */
+function validateRequirement(input: {
+  id?: string;
+  verdict?: string;
+  severity?: string;
+}): { id: string; verdict: RequirementVerdict; severity: Severity | undefined } | { error: string } {
+  const id = String(input.id ?? '').trim();
+  if (!id) return { error: 'id is required — call list_requirements for the canonical ids' };
+
+  const verdict = String(input.verdict ?? '').trim() as RequirementVerdict;
+  if (!['pass', 'fail', 'n-a', 'unverified'].includes(verdict)) {
+    return { error: `verdict must be one of pass, fail, n-a, unverified (got "${input.verdict}")` };
+  }
+
+  const severity = normaliseSeverity(input.severity);
+  if (verdict === 'fail' && !severity) {
+    // The protocol gates on severity, not on counts. A fail without one cannot be scored,
+    // and guessing a tier here would be Touchstone judging.
+    return { error: 'a fail must carry severity: Critical, Major or Minor' };
+  }
+  return { id, verdict, severity };
 }
 
 /**

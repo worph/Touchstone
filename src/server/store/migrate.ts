@@ -52,6 +52,44 @@ async function sameBytes(a: string, b: string): Promise<boolean> {
 }
 
 /**
+ * Put one report at its new path: move it there, drop it when the same bytes are already
+ * there, or leave both and record `label` as a conflict.
+ */
+async function placeReport(src: string, dst: string, label: string, out: MigrateResult): Promise<void> {
+  let exists = true;
+  try {
+    await fs.access(dst);
+  } catch {
+    exists = false;
+  }
+  if (!exists) {
+    await fs.rename(src, dst);
+    out.moved += 1;
+  } else if (await sameBytes(src, dst)) {
+    await fs.unlink(src);
+    out.deduped += 1;
+  } else {
+    out.conflicts.push(label);
+  }
+}
+
+/**
+ * Move one legacy subject directory's reports to `to`, file by file, then remove the old
+ * directory if nothing is left in it.
+ */
+async function moveSubject(from: string, to: string, subject: string, out: MigrateResult): Promise<void> {
+  await fs.mkdir(to, { recursive: true });
+  for (const entry of await fs.readdir(from, { withFileTypes: true })) {
+    // Skip anything that is not a report — in particular `*.tmp-<pid>` left behind by a
+    // write that crashed between `writeFile` and `rename`.
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    await placeReport(path.join(from, entry.name), path.join(to, entry.name), `${subject}/${entry.name}`, out);
+  }
+  // Only when nothing is left — a conflict, or a non-report file, keeps the directory.
+  await fs.rmdir(from).catch(() => undefined);
+}
+
+/**
  * Move any legacy subject directory under `reportsRoot` into `reportsRoot/<origin>/`.
  *
  * Returns what it did. Safe to call on every boot: with nothing to migrate it reads one
@@ -89,34 +127,8 @@ export async function migrateArchiveLayout(
   if (legacy.length === 0) return out;
 
   for (const subject of legacy) {
-    const from = path.join(reportsRoot, subject);
-    const to = path.join(reportsRoot, origin, subject);
     try {
-      await fs.mkdir(to, { recursive: true });
-      for (const entry of await fs.readdir(from, { withFileTypes: true })) {
-        // Skip anything that is not a report — in particular `*.tmp-<pid>` left behind by a
-        // write that crashed between `writeFile` and `rename`.
-        if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-        const src = path.join(from, entry.name);
-        const dst = path.join(to, entry.name);
-        let exists = true;
-        try {
-          await fs.access(dst);
-        } catch {
-          exists = false;
-        }
-        if (!exists) {
-          await fs.rename(src, dst);
-          out.moved += 1;
-        } else if (await sameBytes(src, dst)) {
-          await fs.unlink(src);
-          out.deduped += 1;
-        } else {
-          out.conflicts.push(`${subject}/${entry.name}`);
-        }
-      }
-      // Only when nothing is left — a conflict, or a non-report file, keeps the directory.
-      await fs.rmdir(from).catch(() => undefined);
+      await moveSubject(path.join(reportsRoot, subject), path.join(reportsRoot, origin, subject), subject, out);
     } catch (err) {
       return fail(out, err);
     }

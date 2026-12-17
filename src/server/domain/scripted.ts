@@ -104,6 +104,150 @@ function repoOf(subjectRef: string | undefined): string {
   return at > 0 ? subjectRef!.slice(0, at) : 'Yundera/AppStore';
 }
 
+/** What every record of one run carries, whatever the run concluded. */
+interface Framing {
+  /** The meta fields shared by all three outcomes. */
+  common: Record<string, unknown>;
+  heading: string;
+  stamp: string;
+}
+
+/** The check could not be performed: the script produced nothing to read. */
+function notRunAssay(
+  { common, heading, stamp }: Framing,
+  run: Extract<ScriptRun, { ok: false }>,
+  file: string,
+  scoredOn: Section | undefined,
+): { meta: AssayMeta; body: string } {
+  const detail = failureDetail(run, file);
+  return {
+    meta: {
+      ...common,
+      status: 'blocked',
+      verdict: null,
+      top_severity: 'none',
+      risk_score: 0,
+      blocked_reason: `executor_${run.reason}`,
+      blocked_detail: detail,
+      ...(scoredOn ? { combined_score_on: scoredOn } : {}),
+    } as unknown as AssayMeta,
+    body: [
+      heading,
+      '',
+      stamp,
+      '',
+      '## Not run',
+      '',
+      `${detail}.`,
+      '',
+      'This is a statement about the check, not about the app. Nothing here counts for or',
+      'against the subject, and the run cost it no retry.',
+      '',
+      ...(run.stderr ? ['```', run.stderr.slice(0, 4_000), '```', ''] : []),
+    ].join('\n'),
+  };
+}
+
+/** The script ran and said itself that it could not look. */
+function blockedAssay(
+  { common, heading, stamp }: Framing,
+  output: ScriptOutput,
+  scoredOn: Section | undefined,
+): { meta: AssayMeta; body: string } {
+  const why = output.reason ?? 'the check could not reach what it needed to read';
+  return {
+    meta: {
+      ...common,
+      status: 'blocked',
+      verdict: null,
+      top_severity: 'none',
+      risk_score: 0,
+      blocked_reason: 'executor_blocked',
+      blocked_detail: why,
+      ...(output.badge ? { badge: output.badge } : {}),
+      badge_state: output.badge_state ?? 'unknown',
+      ...(scoredOn ? { combined_score_on: scoredOn } : {}),
+    } as unknown as AssayMeta,
+    body: [
+      heading,
+      '',
+      stamp,
+      '',
+      '## Not measured',
+      '',
+      `${why}.`,
+      '',
+      'This is a statement about the environment, not about the app. The reading is unknown,',
+      'which is deliberately not the same as "current" — nothing was learned either way.',
+      '',
+    ].join('\n'),
+  };
+}
+
+/**
+ * The gate, computed here from what the script recorded. A section that measures states no
+ * verdict. One that judges gets it from its requirements — never from anything the script
+ * declared, because it is not allowed to declare one.
+ */
+function gateOf(scores: boolean, requirements: RecordedRequirement[]) {
+  const coverage = requirements.length > 0 ? coverageOf(requirements) : null;
+  const failed = requirements.filter((r) => r.verdict === 'fail');
+  const tier: Severity = maxSeverity(failed.map((r) => r.severity ?? 'minor'));
+  return {
+    coverage,
+    verdict: scores ? (failed.length > 0 ? 'non-compliant' : 'compliant') : null,
+    top_severity: scores ? tier : 'none',
+    risk_score: scores && coverage ? coverage.risk : 0,
+  };
+}
+
+/** The script produced a reading. */
+function readingAssay(
+  { common, heading, stamp }: Framing,
+  section: AssaySection,
+  output: ScriptOutput,
+  scores: boolean,
+  finishedAt: string,
+): { meta: AssayMeta; body: string } {
+  const requirements: RecordedRequirement[] = (output.requirements ?? []).map((r) => ({
+    ...r,
+    section: section.id,
+    at: finishedAt,
+  }));
+  const { coverage, verdict, top_severity, risk_score } = gateOf(scores, requirements);
+
+  const table = renderRows(output);
+  const body = [
+    heading,
+    '',
+    stamp,
+    '',
+    `## ${section.name}`,
+    '',
+    ...(output.summary ? [output.summary, ''] : []),
+    ...(output.body ? [output.body.trim(), ''] : table ? [table, ''] : []),
+  ].join('\n');
+
+  return {
+    meta: {
+      ...common,
+      status: 'done',
+      verdict,
+      top_severity,
+      risk_score,
+      blocked_reason: null,
+      ...(output.badge ? { badge: output.badge } : {}),
+      ...(output.badge_state ? { badge_state: output.badge_state } : {}),
+      ...(output.summary ? { summary: output.summary } : {}),
+      ...(output.columns ? { columns: output.columns } : {}),
+      ...(output.rows ? { rows: output.rows } : {}),
+      ...(coverage ? { coverage } : {}),
+      ...(requirements.length > 0 ? { requirements } : {}),
+    } as unknown as AssayMeta,
+    body,
+  };
+}
+
 export function assayFromScript(input: ScriptedAssayInput): { meta: AssayMeta; body: string } {
   const { subject, section, executor, run, scores } = input;
   const repo = repoOf(input.subjectRef);
@@ -133,112 +277,11 @@ export function assayFromScript(input: ScriptedAssayInput): { meta: AssayMeta; b
     finished_at: input.finishedAt,
     produced_by: 'touchstone-runner',
   };
+  const framing: Framing = { common, heading, stamp };
 
   // ── the check could not be performed ──────────────────────────────────────────────────
-  if (!run.ok) {
-    const detail = failureDetail(run, executor.file);
-    return {
-      meta: {
-        ...common,
-        status: 'blocked',
-        verdict: null,
-        top_severity: 'none',
-        risk_score: 0,
-        blocked_reason: `executor_${run.reason}`,
-        blocked_detail: detail,
-        ...(input.scoredOn ? { combined_score_on: input.scoredOn } : {}),
-      } as unknown as AssayMeta,
-      body: [
-        heading,
-        '',
-        stamp,
-        '',
-        '## Not run',
-        '',
-        `${detail}.`,
-        '',
-        'This is a statement about the check, not about the app. Nothing here counts for or',
-        'against the subject, and the run cost it no retry.',
-        '',
-        ...(run.stderr ? ['```', run.stderr.slice(0, 4_000), '```', ''] : []),
-      ].join('\n'),
-    };
-  }
-
-  const { output } = run;
-
-  if (output.status === 'blocked') {
-    const why = output.reason ?? 'the check could not reach what it needed to read';
-    return {
-      meta: {
-        ...common,
-        status: 'blocked',
-        verdict: null,
-        top_severity: 'none',
-        risk_score: 0,
-        blocked_reason: 'executor_blocked',
-        blocked_detail: why,
-        ...(output.badge ? { badge: output.badge } : {}),
-        badge_state: output.badge_state ?? 'unknown',
-        ...(input.scoredOn ? { combined_score_on: input.scoredOn } : {}),
-      } as unknown as AssayMeta,
-      body: [
-        heading,
-        '',
-        stamp,
-        '',
-        '## Not measured',
-        '',
-        `${why}.`,
-        '',
-        'This is a statement about the environment, not about the app. The reading is unknown,',
-        'which is deliberately not the same as "current" — nothing was learned either way.',
-        '',
-      ].join('\n'),
-    };
-  }
-
+  if (!run.ok) return notRunAssay(framing, run, executor.file, input.scoredOn);
+  if (run.output.status === 'blocked') return blockedAssay(framing, run.output, input.scoredOn);
   // ── a reading ─────────────────────────────────────────────────────────────────────────
-  const requirements: RecordedRequirement[] = (output.requirements ?? []).map((r) => ({
-    ...r,
-    section: section.id,
-    at: input.finishedAt,
-  }));
-  const coverage = requirements.length > 0 ? coverageOf(requirements) : null;
-  const failed = requirements.filter((r) => r.verdict === 'fail');
-  const tier: Severity = maxSeverity(failed.map((r) => r.severity ?? 'minor'));
-
-  const table = renderRows(output);
-  const body = [
-    heading,
-    '',
-    stamp,
-    '',
-    `## ${section.name}`,
-    '',
-    ...(output.summary ? [output.summary, ''] : []),
-    ...(output.body ? [output.body.trim(), ''] : table ? [table, ''] : []),
-  ].join('\n');
-
-  return {
-    meta: {
-      ...common,
-      status: 'done',
-      // A section that measures states no verdict. One that judges gets the gate computed
-      // here from what it recorded — never from anything the script declared, because it is
-      // not allowed to declare one.
-      verdict: scores ? (failed.length > 0 ? 'non-compliant' : 'compliant') : null,
-      top_severity: scores ? tier : 'none',
-      risk_score: scores && coverage ? coverage.risk : 0,
-      blocked_reason: null,
-      ...(output.badge ? { badge: output.badge } : {}),
-      ...(output.badge_state ? { badge_state: output.badge_state } : {}),
-      ...(output.summary ? { summary: output.summary } : {}),
-      ...(output.columns ? { columns: output.columns } : {}),
-      ...(output.rows ? { rows: output.rows } : {}),
-      ...(coverage ? { coverage } : {}),
-      ...(requirements.length > 0 ? { requirements } : {}),
-    } as unknown as AssayMeta,
-    body,
-  };
+  return readingAssay(framing, section, run.output, scores, input.finishedAt);
 }

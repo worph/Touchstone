@@ -463,20 +463,7 @@ export class SubjectRegistry {
     const timer = setTimeout(() => controller.abort(), this.opts.fetchTimeoutMs ?? 30_000);
     const previous = this.state.get(origin.id);
     try {
-      const res = await fetch(this.opts.url ?? appsUrlFor(origin), {
-        signal: controller.signal,
-        headers: { 'user-agent': 'touchstone-registry', accept: 'application/vnd.github+json' },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const rows: unknown = await res.json();
-      if (!Array.isArray(rows)) throw new Error('not a list');
-      const names = (rows as { type?: string; name?: string }[])
-        .filter((r) => r?.type === 'dir' && typeof r.name === 'string')
-        .map((r) => r.name!);
-      if (names.length === 0) throw new Error('no directories');
-
-      const before = previous?.names ?? [];
-      const changed = names.length !== before.length || names.some((n, i) => n !== before[i]);
+      const names = await this.fetchNames(origin, controller.signal);
       // The app list is authoritative for `reachable()`; the versions are a bonus on top of
       // it, so they are fetched after and cannot fail the refresh. Keeping the previous map
       // on failure is the same instinct as keeping the previous names.
@@ -486,46 +473,75 @@ export class SubjectRegistry {
         fetched_at: new Date().toISOString(),
         ...(versions ? { versions } : {}),
       });
-      if (changed) {
-        this.opts.events?.log({
-          level: 'info',
-          code: 'REGISTRY_REFRESHED',
-          message:
-            `The app registry changed — ${names.length} apps in ${origin.repo}` +
-            (origin.ref === 'main' ? '' : ` at ${origin.ref}`),
-          detail: { count: names.length, origin: origin.id },
-        });
-      }
-      if (previous?.failed) {
-        this.opts.events?.log({
-          level: 'info',
-          code: 'REGISTRY_RECOVERED',
-          message: `${origin.repo} is readable again — ${names.length} apps`,
-          detail: { count: names.length, origin: origin.id },
-        });
-      }
+      this.logRefreshed(origin, names, previous);
     } catch (err) {
-      // Keeping the previous list is the point: a registry that empties on a failed fetch
-      // would report "backlog empty" and idle, which looks exactly like success.
-      const error = err instanceof Error ? err.message : String(err);
-      const live = (previous?.names.length ?? 0) > 0;
-      this.state.set(origin.id, {
-        names: previous?.names ?? [],
-        ...(previous?.fetched_at ? { fetched_at: previous.fetched_at } : {}),
-        ...(previous?.versions ? { versions: previous.versions } : {}),
-        failed: error,
-      });
-      this.opts.events?.log({
-        level: 'warn',
-        code: 'REGISTRY_FAILED',
-        message: live
-          ? `Could not re-read ${origin.repo}, so the last known list stands`
-          : `Could not read ${origin.repo}, so nothing from that store can be audited`,
-        detail: { error, live, origin: origin.id },
-      });
+      this.keepPrevious(origin, previous, err);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** The app directories one origin lists. Throws when the answer cannot be taken as the list. */
+  private async fetchNames(origin: OriginEntry, signal: AbortSignal): Promise<string[]> {
+    const res = await fetch(this.opts.url ?? appsUrlFor(origin), {
+      signal,
+      headers: { 'user-agent': 'touchstone-registry', accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rows: unknown = await res.json();
+    if (!Array.isArray(rows)) throw new Error('not a list');
+    const names = (rows as { type?: string; name?: string }[])
+      .filter((r) => r?.type === 'dir' && typeof r.name === 'string')
+      .map((r) => r.name!);
+    if (names.length === 0) throw new Error('no directories');
+    return names;
+  }
+
+  /** A successful read: say so when the list changed, and when the store was failing before. */
+  private logRefreshed(origin: OriginEntry, names: string[], previous: OriginState | undefined): void {
+    const before = previous?.names ?? [];
+    const changed = names.length !== before.length || names.some((n, i) => n !== before[i]);
+    if (changed) {
+      this.opts.events?.log({
+        level: 'info',
+        code: 'REGISTRY_REFRESHED',
+        message:
+          `The app registry changed — ${names.length} apps in ${origin.repo}` +
+          (origin.ref === 'main' ? '' : ` at ${origin.ref}`),
+        detail: { count: names.length, origin: origin.id },
+      });
+    }
+    if (previous?.failed) {
+      this.opts.events?.log({
+        level: 'info',
+        code: 'REGISTRY_RECOVERED',
+        message: `${origin.repo} is readable again — ${names.length} apps`,
+        detail: { count: names.length, origin: origin.id },
+      });
+    }
+  }
+
+  /**
+   * A failed read. Keeping the previous list is the point: a registry that empties on a failed
+   * fetch would report "backlog empty" and idle, which looks exactly like success.
+   */
+  private keepPrevious(origin: OriginEntry, previous: OriginState | undefined, err: unknown): void {
+    const error = err instanceof Error ? err.message : String(err);
+    const live = (previous?.names.length ?? 0) > 0;
+    this.state.set(origin.id, {
+      names: previous?.names ?? [],
+      ...(previous?.fetched_at ? { fetched_at: previous.fetched_at } : {}),
+      ...(previous?.versions ? { versions: previous.versions } : {}),
+      failed: error,
+    });
+    this.opts.events?.log({
+      level: 'warn',
+      code: 'REGISTRY_FAILED',
+      message: live
+        ? `Could not re-read ${origin.repo}, so the last known list stands`
+        : `Could not read ${origin.repo}, so nothing from that store can be audited`,
+      detail: { error, live, origin: origin.id },
+    });
   }
 
   start(intervalMs: number): void {
