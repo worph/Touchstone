@@ -80,6 +80,12 @@ function scopedTo<T extends { id: string; target?: string }>(
   return sections.filter((s) => !s.target || s.target === (target ?? DEFAULT_TARGET));
 }
 
+/** The protocol as one run reads it: the orchestrator's text and the sections it composes. */
+type RunPlan = { orchestrator?: string; sections: ProtocolSection[] };
+
+/** What every assay of one run carries: the app, where it came from, which version, and when. */
+type Attempt = { appName: string; origin?: string; subjectRef: string; subjectSha?: string; startedAt: string };
+
 export interface RunnerJob {
   /**
    * Identity, `<origin>~<name>`. The runner splits it: the origin decides which store the
@@ -497,6 +503,36 @@ export class Runner {
     );
   }
 
+  /** The store a job is audited against: a trial's rubric anchor, or the subject's origin. */
+  private storeOf(job: RunnerJob, origin: string): OriginEntry {
+    return job.trial
+      ? { id: origin, repo: job.trial.repo, ref: 'main', apps_path: job.trial.apps_path }
+      : this.originOf(origin);
+  }
+
+  /** What every assay of this run carries, however it is produced. */
+  private attemptOf(job: RunnerJob, store: OriginEntry, startedAt: string): Attempt {
+    const { origin, name: appName } = splitSubjectKey(job.subject);
+    // Read once, at dispatch, and carried onto every assay of this run: what the audit is
+    // about is the version it started against, not whatever the store holds when it ends.
+    const subjectSha = this.opts.subjectVersion?.(job.subject);
+    return {
+      appName,
+      ...(origin ? { origin } : {}),
+      subjectRef: subjectRefOf(store, appName),
+      ...(subjectSha ? { subjectSha } : {}),
+      startedAt,
+    };
+  }
+
+  /**
+   * Only the KB pages that bear on what is being audited. `forSections` reads the frontmatter;
+   * a run with no live section is given nothing about the dashboard it never opens.
+   */
+  private async kbFor(sections: ProtocolSection[]): Promise<Awaited<ReturnType<KbStore['forSections']>> | null> {
+    return this.opts.kb ? await this.opts.kb.forSections(sections.map((s) => s.id)).catch(() => null) : null;
+  }
+
   private async execute(
     job: RunnerJob,
     runId: string,
@@ -505,27 +541,12 @@ export class Runner {
     const events = this.opts.events;
     const startedAt = this.now().toISOString();
     const { origin, name: appName } = splitSubjectKey(job.subject);
-    const store = job.trial
-      ? { id: origin, repo: job.trial.repo, ref: 'main', apps_path: job.trial.apps_path }
-      : this.originOf(origin);
+    const store = this.storeOf(job, origin);
     // A trial's reports go where the index does not look; an assay's go to the archive.
     const reportsRoot = job.trial?.root ?? this.opts.reportsRoot;
 
-    // Before anything else, and before a try is spent: if the store this subject came from
-    // cannot be read, there is nothing to audit *against*. `blocked` restores the subject
-    // untouched — no try burned, no finish stamped — which is the whole distinction between
-    // "we could not look" and "the app is broken".
-    if (!job.trial && this.opts.storeReachable && !this.opts.storeReachable(origin)) {
-      const why = this.opts.storeFailure?.(origin);
-      events.log({
-        level: 'warn',
-        code: 'ASSAY_BLOCKED',
-        message: `The ${store.repo} store could not be read, so ${appName} was not audited`,
-        subject: job.subject,
-        detail: { subject: job.subject, reason: 'store_unreachable' },
-      });
-      return { kind: 'blocked', reason: why ? `store_unreachable: ${why}` : 'store_unreachable' };
-    }
+    const unreachable = this.storeGate(job, origin, store.repo, appName);
+    if (unreachable) return unreachable;
 
     // ── what this run is made of ─────────────────────────────────────────────────────────
     // Record what is about to judge this run, before reading it. Every assay stamps the
@@ -540,34 +561,9 @@ export class Runner {
     // concluded has to be readable back, and this is the last moment before it is read.
     await this.opts.kbRevisions?.sweep();
 
-    // Read per run, not cached: an operator who edits the protocol expects the next audit to
-    // use it, and a rubric held in memory since boot is the kind of staleness nobody suspects.
-    const plan = await this.plan();
-    if (!plan || plan.sections.length === 0) {
-      events.log({
-        level: 'error',
-        code: 'PROTOCOL_MISSING',
-        message: 'There is no protocol on disk, so there is nothing to audit against',
-        detail: { dir: this.opts.protocols?.directory ?? '<unset>' },
-      });
-      return { kind: 'blocked', reason: 'no_protocol' };
-    }
-
-    // The line's scope, applied **before** capabilities are resolved so that
-    // `capabilities.ts`'s property 1 stays true of this run: `blocked[0]` has to be the
-    // earliest-ordered blocked section *of the run*, and that is what the strip says.
-    const sections = scopedTo(plan.sections, job.scope, job.target);
-    if (sections.length === 0) {
-      // A scope naming nothing the protocol declares. Not an audit of zero sections — that
-      // would stamp a finish and read as a completed run — but nothing to do, said out loud.
-      events.log({
-        level: 'error',
-        code: 'PROTOCOL_MISSING',
-        message: 'The scheduler asked for sections this protocol does not declare',
-        detail: { dir: this.opts.protocols?.directory ?? '<unset>', scope: job.scope ?? [] },
-      });
-      return { kind: 'blocked', reason: 'no_protocol' };
-    }
+    const scoped = await this.scopedPlan(job);
+    if ('kind' in scoped) return scoped;
+    const { plan, sections } = scoped;
 
     // ── what each section needs, and whether we have it ──────────────────────────────────
     // The bench is chosen here, not by the agent: the management board reports an instance
@@ -583,68 +579,14 @@ export class Runner {
     // what a run would cover without a second copy of this decision. Destructured back into
     // the same names the rest of this method already used: the point of the move is that
     // nothing below it changed.
-    //
-    // The pair this run will use. The scheduler normally reserved it at dispatch; a run that
-    // arrived without one reserves here, with no `await` between the reservation and the
-    // resolution below, so two such runs cannot both read the same free sidecar.
-    let lease = job.lease;
-    if (!lease && this.opts.leases) {
-      const wanted = new Set(sections.flatMap((s) => s.requires));
-      const got = this.opts.leases.reserve(
-        job.target ?? DEFAULT_TARGET,
-        { bench: wanted.has('bench'), browser: wanted.has('browser') },
-        runId,
-      );
-      if (!got.ok) {
-        // Busy, not broken: every healthy one is in another run's hands. Free (invariant 3),
-        // and not written down — "no bench" would be a false account of a pool that is working.
-        events.log({
-          level: 'info',
-          code: 'ASSAY_BLOCKED',
-          message: `Every ${got.full} was in use by another audit, so ${appName} will wait for one`,
-          subject: job.subject,
-          detail: { subject: job.subject, reason: `${got.full}_busy` },
-        });
-        return { kind: 'blocked', reason: `${got.full}_busy` };
-      }
-      lease = got.lease;
-      onSelfLease(lease.id);
-    }
+    const own = this.reserveOwnLease(job, sections, runId, appName, onSelfLease);
+    if ('kind' in own) return own;
 
     const {
       run: runSections,
       blocked: skipped,
-      lease: { benchHost, benchBuild, benchTarget, browserEndpoint },
-    } = resolveCapabilities(
-      sections,
-      liveWorld({
-        ...this.opts,
-        ...(job.target ? { target: job.target } : {}),
-        ...(job.trial ? { trial: job.trial } : {}),
-        ...(lease ? { lease } : {}),
-      }),
-    );
-
-    this.note(runId, {
-      sections: runSections.map((s) => s.id),
-      blocked: skipped.map((s) => ({ section: s.section.id, reason: s.reason })),
-      degraded_reason: skipped[0]?.reason ?? null,
-      bench: benchHost ?? null,
-      browser: browserEndpoint ?? null,
-      browser_name: lease?.browser?.name ?? null,
-      // The platform, not just the host it happened to land on.
-      target: benchTarget ?? null,
-    });
-
-    for (const { section, reason } of skipped) {
-      events.log({
-        level: 'warn',
-        code: 'ASSAY_DEGRADED',
-        message: 'An audit skipped one section, because it had nothing to run it on',
-        subject: job.subject,
-        detail: { subject: job.subject, reason, section: section.id },
-      });
-    }
+      lease: { benchHost, benchBuild, browserEndpoint },
+    } = this.resolveRun(job, runId, sections, own.lease);
 
     if (runSections.length === 0) {
       // Every section blocked. There is no audit to run and nothing to say about the subject,
@@ -660,10 +602,7 @@ export class Runner {
     // would crowd the real audit out of the context — is the thing this seam exists to avoid.
     const agentSections = runSections.filter((s) => s.executor.kind === 'agent');
     const scriptSections = runSections.filter((s) => s.executor.kind !== 'agent');
-    const subjectRef = subjectRefOf(store, appName);
-    // Read once, at dispatch, and carried onto every assay of this run: what the audit is
-    // about is the version it started against, not whatever the store holds when it ends.
-    const subjectSha = this.opts.subjectVersion?.(job.subject);
+    const attempt = this.attemptOf(job, store, startedAt);
 
     // Scripts run first, because they take seconds where the agent takes minutes and the run's
     // own state is simpler while nothing is in flight.
@@ -674,12 +613,8 @@ export class Runner {
     // outage, which is seconds, against a retry minutes later that takes it again.
     const scriptAssays = await this.runScripts(scriptSections, {
       subject: job.subject,
-      appName,
-      ...(origin ? { origin } : {}),
+      ...attempt,
       store,
-      subjectRef,
-      ...(subjectSha ? { subjectSha } : {}),
-      startedAt,
       ...(job.trial?.source?.compose ? { compose: job.trial.source.compose } : {}),
     });
 
@@ -687,82 +622,15 @@ export class Runner {
     // configuration — and without this the run would build a prompt with an empty rubric and
     // ask the agent to audit nothing.
     if (agentSections.length === 0) {
-      const finishedAt = this.now().toISOString();
-      const blockedAssays = skipped.map(({ section, reason }) =>
-        blockedSectionAssay({
-          subject: appName,
-          ...(origin ? { origin } : {}),
-          section: this.assaySection(section),
-          reason,
-          startedAt,
-          finishedAt,
-          subjectRef,
-          ...(subjectSha ? { subjectSha } : {}),
-        }),
-      );
+      const blockedAssays = this.blockedAssays(skipped, attempt, this.now().toISOString());
       return this.publish(job, [...scriptAssays, ...blockedAssays], reportsRoot, events);
     }
 
-    // The ticket. Minted per dispatch, dead when the run ends — see `services/ledger.ts` for
-    // why this is not a shared secret.
-    const canonical = agentSections.flatMap((section) =>
-      section.requirements
-        .filter((r) => r?.id && r?.text)
-        .map((r) => ({
-          id: String(r.id),
-          text: String(r.text),
-          // The section comes from the protocol that listed the id, so the ledger never has to
-          // ask the agent which section an item belongs to, or guess it from a heading.
-          section: section.id,
-          ...(r.requires ? { requires: String(r.requires) } : {}),
-        })),
-    );
-    const ticket =
-      this.opts.ledger && this.opts.callbackUrl
-        ? this.opts.ledger.open({
-            subject: job.subject,
-            run: runId,
-            sections: agentSections.map((s) => ({
-              id: s.id,
-              name: s.name,
-              phases: s.phases.map((p) => p.id),
-            })),
-            canonical,
-          })
-        : null;
+    const ticket = this.openTicket(job, runId, agentSections);
 
-    // Only the pages that bear on what is being audited. `forSections` reads the frontmatter;
-    // a run with no live section is given nothing about the dashboard it never opens.
-    const kb = this.opts.kb
-      ? await this.opts.kb.forSections(agentSections.map((s) => s.id)).catch(() => null)
-      : null;
+    const kb = await this.kbFor(agentSections);
 
-    const { prompt } = buildPrompt({
-      app_name: appName,
-      repo: store.repo,
-      ref: store.ref,
-      apps_path: store.apps_path,
-      // A trial always supplies its own bytes; an assay fetches the subject with `gh`.
-      ...(job.trial ? { source: job.trial.source } : {}),
-      ...(job.trial?.store_url ? { store_url: job.trial.store_url } : {}),
-      protocols: {
-        ...(plan.orchestrator ? { orchestrator: plan.orchestrator } : {}),
-        sections: agentSections.map((s) => ({
-          id: s.id,
-          name: s.name,
-          body: s.body,
-          phases: s.phases,
-          requires: s.requires,
-        })),
-      },
-      ...(kb ? { kb: { index: kb.index, docs: kb.docs.map((d) => ({ file: d.file, title: d.title, body: d.body })) } } : {}),
-      skipped: skipped.map(({ section, reason }) => ({ id: section.id, name: section.name, reason })),
-      ...(ticket && this.opts.callbackUrl
-        ? { callback: { url: this.opts.callbackUrl, run_token: ticket.token } }
-        : {}),
-      ...(benchHost ? { demo_host: benchHost } : {}),
-      ...(browserEndpoint ? { browser_endpoint: browserEndpoint } : {}),
-    });
+    const prompt = this.promptFor({ job, store, appName, plan, agentSections, skipped, kb, ticket, benchHost, browserEndpoint });
 
     events.log({
       level: 'info',
@@ -778,80 +646,329 @@ export class Runner {
       },
     });
 
-    const agent = {
-      ...this.opts.agent,
-      usageTag: { kind: job.trial ? ('trial' as const) : ('assay' as const), subject: job.subject },
-    };
-    let outcome = await callAgent(prompt, agent);
-
-    // ── the one retry, row D5 ────────────────────────────────────────────────────────────
-    if (!outcome.ok && outcome.error === 'agent-busy') {
-      const waitMs = this.backoffOverrideMs ?? this.opts.busyBackoffMs ?? DEFAULT_BACKOFF_MS;
-      events.log({
-        level: 'info',
-        code: 'AGENT_BUSY',
-        message: 'The agent was busy, so the audit will wait and try once more',
-        subject: job.subject,
-        detail: { subject: job.subject, waitMs, attempt: 1 },
-      });
-      await (this.opts.sleep ?? sleep)(waitMs);
-      outcome = await callAgent(prompt, agent);
-
-      if (!outcome.ok && outcome.error === 'agent-busy') {
-        // Still busy. The subject is put back exactly as it was — this is the branch that
-        // must never burn a try, and the one that parked thirteen innocent apps when the old
-        // system got it wrong for a bench instead of an agent.
-        events.log({
-          level: 'warn',
-          code: 'AGENT_BUSY',
-          message: 'The agent was still busy after the retry, so the app keeps its place',
-          subject: job.subject,
-          detail: { subject: job.subject, waitMs, attempt: 2 },
-        });
-        return { kind: 'agent_busy' };
-      }
-    }
+    const outcome = await this.callWithRetry(prompt, job);
+    if (!outcome) return { kind: 'agent_busy' };
 
     // Whatever the agent recorded, however the run ended. Closed before the outcome is
     // examined precisely so a failure keeps what it established.
     const flagged = ticket ? this.opts.ledger?.close(ticket.token) ?? null : null;
 
     if (!outcome.ok) {
-      return this.fail(job, outcome, flagged, {
-        sections: agentSections,
-        skipped,
-        reportsRoot,
-        appName,
-        ...(origin ? { origin } : {}),
-        subjectRef,
-        ...(subjectSha ? { subjectSha } : {}),
-        startedAt,
-      });
+      return this.fail(job, outcome, flagged, { sections: agentSections, skipped, reportsRoot, ...attempt });
     }
 
     // ── the result ───────────────────────────────────────────────────────────────────────
-    const finishedAt = this.now().toISOString();
-    const assays = assaysFromAgentReport({
-      subject: appName,
+    const assays = this.agentAssays(outcome.report, {
       origin,
-      subjectRef: subjectRefOf(store, appName),
-      ...(subjectSha ? { subjectSha } : {}),
-      declared: outcome.report,
-      // The sections that actually ran, and — recorded rather than dropped — the ones that
-      // could not, so a run always produces one file per section and the store can say "not
-      // checked" instead of nothing.
-      sections: agentSections.map((s) => this.assaySection(s)),
-      blocked: skipped.map(({ section, reason }) => ({ section: this.assaySection(section), reason })),
-      startedAt,
-      finishedAt,
-      ...(benchHost ? { benchHost } : {}),
-      ...(benchBuild ? { benchBuild } : {}),
-      ...(browserEndpoint ? { browserEndpoint } : {}),
-      ...(kb ? { kbSha256: kb.sha256 } : {}),
-      ...(flagged ? { requirements: flagged.requirements, phases: flagged.phases } : {}),
+      attempt,
+      agentSections,
+      skipped,
+      held: { benchHost, benchBuild, browserEndpoint },
+      kb,
+      flagged,
     });
 
     return this.publish(job, [...assays, ...scriptAssays], reportsRoot, events);
+  }
+
+  /**
+   * Before anything else, and before a try is spent: if the store this subject came from
+   * cannot be read, there is nothing to audit *against*. `blocked` restores the subject
+   * untouched — no try burned, no finish stamped — which is the whole distinction between
+   * "we could not look" and "the app is broken". Null when the run may go on.
+   */
+  private storeGate(job: RunnerJob, origin: string, repo: string, appName: string): RunOutcome | null {
+    if (job.trial || !this.opts.storeReachable || this.opts.storeReachable(origin)) return null;
+    const why = this.opts.storeFailure?.(origin);
+    this.opts.events.log({
+      level: 'warn',
+      code: 'ASSAY_BLOCKED',
+      message: `The ${repo} store could not be read, so ${appName} was not audited`,
+      subject: job.subject,
+      detail: { subject: job.subject, reason: 'store_unreachable' },
+    });
+    return { kind: 'blocked', reason: why ? `store_unreachable: ${why}` : 'store_unreachable' };
+  }
+
+  /**
+   * Which sections can run on what this run holds, said out loud: the live note, and one
+   * `ASSAY_DEGRADED` per section that cannot.
+   */
+  private resolveRun(job: RunnerJob, runId: string, sections: ProtocolSection[], lease: Lease | undefined) {
+    const resolved = resolveCapabilities(
+      sections,
+      liveWorld({
+        ...this.opts,
+        ...(job.target ? { target: job.target } : {}),
+        ...(job.trial ? { trial: job.trial } : {}),
+        ...(lease ? { lease } : {}),
+      }),
+    );
+    const {
+      run: runSections,
+      blocked: skipped,
+      lease: { benchHost, benchTarget, browserEndpoint },
+    } = resolved;
+
+    this.note(runId, {
+      sections: runSections.map((s) => s.id),
+      blocked: skipped.map((s) => ({ section: s.section.id, reason: s.reason })),
+      degraded_reason: skipped[0]?.reason ?? null,
+      bench: benchHost ?? null,
+      browser: browserEndpoint ?? null,
+      browser_name: lease?.browser?.name ?? null,
+      // The platform, not just the host it happened to land on.
+      target: benchTarget ?? null,
+    });
+
+    for (const { section, reason } of skipped) {
+      this.opts.events.log({
+        level: 'warn',
+        code: 'ASSAY_DEGRADED',
+        message: 'An audit skipped one section, because it had nothing to run it on',
+        subject: job.subject,
+        detail: { subject: job.subject, reason, section: section.id },
+      });
+    }
+    return resolved;
+  }
+
+  /** The sections that could not run, each written as a blocked assay of this attempt. */
+  private blockedAssays(
+    skipped: { section: ProtocolSection; reason: string }[],
+    attempt: Attempt,
+    finishedAt: string,
+  ): { meta: AssayMeta; body: string }[] {
+    return skipped.map(({ section, reason }) =>
+      blockedSectionAssay({
+        subject: attempt.appName,
+        ...(attempt.origin ? { origin: attempt.origin } : {}),
+        section: this.assaySection(section),
+        reason,
+        startedAt: attempt.startedAt,
+        finishedAt,
+        subjectRef: attempt.subjectRef,
+        ...(attempt.subjectSha ? { subjectSha: attempt.subjectSha } : {}),
+      }),
+    );
+  }
+
+  /** The agent's report, as one assay per section of the run — the ones it ran and the ones it could not. */
+  private agentAssays(
+    declared: Extract<AgentOutcome, { ok: true }>['report'],
+    run: {
+      origin: string;
+      attempt: Attempt;
+      agentSections: ProtocolSection[];
+      skipped: { section: ProtocolSection; reason: string }[];
+      held: { benchHost?: string; benchBuild?: string; browserEndpoint?: string };
+      kb: Awaited<ReturnType<KbStore['forSections']>> | null;
+      flagged: RunState | null;
+    },
+  ): { meta: AssayMeta; body: string }[] {
+    const { attempt, held, kb, flagged } = run;
+    const finishedAt = this.now().toISOString();
+    return assaysFromAgentReport({
+      subject: attempt.appName,
+      origin: run.origin,
+      subjectRef: attempt.subjectRef,
+      ...(attempt.subjectSha ? { subjectSha: attempt.subjectSha } : {}),
+      declared,
+      // The sections that actually ran, and — recorded rather than dropped — the ones that
+      // could not, so a run always produces one file per section and the store can say "not
+      // checked" instead of nothing.
+      sections: run.agentSections.map((s) => this.assaySection(s)),
+      blocked: run.skipped.map(({ section, reason }) => ({ section: this.assaySection(section), reason })),
+      startedAt: attempt.startedAt,
+      finishedAt,
+      ...(held.benchHost ? { benchHost: held.benchHost } : {}),
+      ...(held.benchBuild ? { benchBuild: held.benchBuild } : {}),
+      ...(held.browserEndpoint ? { browserEndpoint: held.browserEndpoint } : {}),
+      ...(kb ? { kbSha256: kb.sha256 } : {}),
+      ...(flagged ? { requirements: flagged.requirements, phases: flagged.phases } : {}),
+    });
+  }
+
+  /**
+   * The protocol on disk, narrowed to the sections this run covers — or why there is nothing
+   * to audit against.
+   */
+  private async scopedPlan(job: RunnerJob): Promise<{ plan: RunPlan; sections: ProtocolSection[] } | RunOutcome> {
+    // Read per run, not cached: an operator who edits the protocol expects the next audit to
+    // use it, and a rubric held in memory since boot is the kind of staleness nobody suspects.
+    const plan = await this.plan();
+    if (!plan || plan.sections.length === 0) {
+      this.opts.events.log({
+        level: 'error',
+        code: 'PROTOCOL_MISSING',
+        message: 'There is no protocol on disk, so there is nothing to audit against',
+        detail: { dir: this.opts.protocols?.directory ?? '<unset>' },
+      });
+      return { kind: 'blocked', reason: 'no_protocol' };
+    }
+
+    // The line's scope, applied **before** capabilities are resolved so that
+    // `capabilities.ts`'s property 1 stays true of this run: `blocked[0]` has to be the
+    // earliest-ordered blocked section *of the run*, and that is what the strip says.
+    const sections = scopedTo(plan.sections, job.scope, job.target);
+    if (sections.length === 0) {
+      // A scope naming nothing the protocol declares. Not an audit of zero sections — that
+      // would stamp a finish and read as a completed run — but nothing to do, said out loud.
+      this.opts.events.log({
+        level: 'error',
+        code: 'PROTOCOL_MISSING',
+        message: 'The scheduler asked for sections this protocol does not declare',
+        detail: { dir: this.opts.protocols?.directory ?? '<unset>', scope: job.scope ?? [] },
+      });
+      return { kind: 'blocked', reason: 'no_protocol' };
+    }
+    return { plan, sections };
+  }
+
+  /**
+   * The pair this run will use. The scheduler normally reserved it at dispatch; a run that
+   * arrived without one reserves here. Synchronous on purpose: there is no `await` between the
+   * reservation and the capability resolution that follows it, so two such runs cannot both
+   * read the same free sidecar.
+   */
+  private reserveOwnLease(
+    job: RunnerJob,
+    sections: ProtocolSection[],
+    runId: string,
+    appName: string,
+    onSelfLease: (leaseId: string) => void,
+  ): { lease?: Lease } | RunOutcome {
+    if (job.lease || !this.opts.leases) return job.lease ? { lease: job.lease } : {};
+    const wanted = new Set(sections.flatMap((s) => s.requires));
+    const got = this.opts.leases.reserve(
+      job.target ?? DEFAULT_TARGET,
+      { bench: wanted.has('bench'), browser: wanted.has('browser') },
+      runId,
+    );
+    if (!got.ok) {
+      // Busy, not broken: every healthy one is in another run's hands. Free (invariant 3),
+      // and not written down — "no bench" would be a false account of a pool that is working.
+      this.opts.events.log({
+        level: 'info',
+        code: 'ASSAY_BLOCKED',
+        message: `Every ${got.full} was in use by another audit, so ${appName} will wait for one`,
+        subject: job.subject,
+        detail: { subject: job.subject, reason: `${got.full}_busy` },
+      });
+      return { kind: 'blocked', reason: `${got.full}_busy` };
+    }
+    onSelfLease(got.lease.id);
+    return { lease: got.lease };
+  }
+
+  /**
+   * The ticket. Minted per dispatch, dead when the run ends — see `services/ledger.ts` for
+   * why this is not a shared secret.
+   */
+  private openTicket(job: RunnerJob, runId: string, agentSections: ProtocolSection[]) {
+    if (!this.opts.ledger || !this.opts.callbackUrl) return null;
+    const canonical = agentSections.flatMap((section) =>
+      section.requirements
+        .filter((r) => r?.id && r?.text)
+        .map((r) => ({
+          id: String(r.id),
+          text: String(r.text),
+          // The section comes from the protocol that listed the id, so the ledger never has to
+          // ask the agent which section an item belongs to, or guess it from a heading.
+          section: section.id,
+          ...(r.requires ? { requires: String(r.requires) } : {}),
+        })),
+    );
+    return this.opts.ledger.open({
+      subject: job.subject,
+      run: runId,
+      sections: agentSections.map((s) => ({
+        id: s.id,
+        name: s.name,
+        phases: s.phases.map((p) => p.id),
+      })),
+      canonical,
+    });
+  }
+
+  /** The agent's prompt for this run: the store, the sections it runs, and what it holds. */
+  private promptFor(run: {
+    job: RunnerJob;
+    store: OriginEntry;
+    appName: string;
+    plan: RunPlan;
+    agentSections: ProtocolSection[];
+    skipped: { section: ProtocolSection; reason: string }[];
+    kb: Awaited<ReturnType<KbStore['forSections']>> | null;
+    ticket: { token: string } | null;
+    benchHost?: string;
+    browserEndpoint?: string;
+  }): string {
+    const { job, store, plan, kb, ticket, benchHost, browserEndpoint } = run;
+    return buildPrompt({
+      app_name: run.appName,
+      repo: store.repo,
+      ref: store.ref,
+      apps_path: store.apps_path,
+      // A trial always supplies its own bytes; an assay fetches the subject with `gh`.
+      ...(job.trial ? { source: job.trial.source } : {}),
+      ...(job.trial?.store_url ? { store_url: job.trial.store_url } : {}),
+      protocols: {
+        ...(plan.orchestrator ? { orchestrator: plan.orchestrator } : {}),
+        sections: run.agentSections.map((s) => ({
+          id: s.id,
+          name: s.name,
+          body: s.body,
+          phases: s.phases,
+          requires: s.requires,
+        })),
+      },
+      ...(kb ? { kb: { index: kb.index, docs: kb.docs.map((d) => ({ file: d.file, title: d.title, body: d.body })) } } : {}),
+      skipped: run.skipped.map(({ section, reason }) => ({ id: section.id, name: section.name, reason })),
+      ...(ticket && this.opts.callbackUrl
+        ? { callback: { url: this.opts.callbackUrl, run_token: ticket.token } }
+        : {}),
+      ...(benchHost ? { demo_host: benchHost } : {}),
+      ...(browserEndpoint ? { browser_endpoint: browserEndpoint } : {}),
+    }).prompt;
+  }
+
+  /**
+   * The agent call, with the one retry of row D5. Null means it was still busy after the
+   * retry, and the subject is to be put back exactly as it was.
+   */
+  private async callWithRetry(prompt: string, job: RunnerJob): Promise<AgentOutcome | null> {
+    const events = this.opts.events;
+    const agent = {
+      ...this.opts.agent,
+      usageTag: { kind: job.trial ? ('trial' as const) : ('assay' as const), subject: job.subject },
+    };
+    const outcome = await callAgent(prompt, agent);
+    if (outcome.ok || outcome.error !== 'agent-busy') return outcome;
+
+    const waitMs = this.backoffOverrideMs ?? this.opts.busyBackoffMs ?? DEFAULT_BACKOFF_MS;
+    events.log({
+      level: 'info',
+      code: 'AGENT_BUSY',
+      message: 'The agent was busy, so the audit will wait and try once more',
+      subject: job.subject,
+      detail: { subject: job.subject, waitMs, attempt: 1 },
+    });
+    await (this.opts.sleep ?? sleep)(waitMs);
+    const retried = await callAgent(prompt, agent);
+    if (retried.ok || retried.error !== 'agent-busy') return retried;
+
+    // Still busy. The subject is put back exactly as it was — this is the branch that
+    // must never burn a try, and the one that parked thirteen innocent apps when the old
+    // system got it wrong for a bench instead of an agent.
+    events.log({
+      level: 'warn',
+      code: 'AGENT_BUSY',
+      message: 'The agent was still busy after the retry, so the app keeps its place',
+      subject: job.subject,
+      detail: { subject: job.subject, waitMs, attempt: 2 },
+    });
+    return null;
   }
 
   /**
@@ -1015,7 +1132,7 @@ export class Runner {
    * here now, and there is no wiki to fall back to. A run with no protocol has nothing to
    * judge against and no sections to write, so it stops instead of inventing either.
    */
-  private async plan(): Promise<{ orchestrator?: string; sections: ProtocolSection[] } | null> {
+  private async plan(): Promise<RunPlan | null> {
     if (!this.opts.protocols) return null;
     const all = await this.opts.protocols.list();
     if (all.length === 0) return null;

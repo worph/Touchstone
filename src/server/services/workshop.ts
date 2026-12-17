@@ -182,6 +182,35 @@ interface Session {
   touched?: boolean;
 }
 
+type InfraError = 'agent-auth' | 'agent-missing' | 'agent-busy';
+
+/** How a proposal's infra outcome is worded, per agent failure. */
+const INFRA_WORDING: Record<InfraError, string> = {
+  'agent-auth': 'the agent is not logged in',
+  'agent-missing': 'the agent cannot be reached',
+  'agent-busy': 'the agent was busy',
+};
+
+/**
+ * Whether an authoring session ended on infra rather than on the work, and how to say so.
+ *
+ * The agent's own failures are infra whenever they happen. And a session nobody opened is
+ * infra whatever the envelope said: nothing about the work was tried. Beacon's "Unknown
+ * tool" arrives as an *ok* answer, and on 2026-10-14 that, and a minute of `fetch failed`,
+ * spent every round of six proposals in seconds.
+ */
+function infraCause(raw: AgentRaw, touched: boolean): { error?: InfraError; wording: string } | null {
+  const text = raw.ok ? raw.text : raw.errorText;
+  const cls = !raw.ok || !touched ? classify(text) : null;
+  const error =
+    cls && cls.ok === false && (cls.error === 'agent-auth' || cls.error === 'agent-busy' || cls.error === 'agent-missing')
+      ? cls.error
+      : undefined;
+  if (error) return { error, wording: INFRA_WORDING[error] };
+  if (touched) return null;
+  return { wording: `the agent answered without opening the session: ${String(text ?? '').trim().slice(0, 120) || '(nothing)'}` };
+}
+
 interface Stage {
   zip: Buffer;
   subject: string;
@@ -674,6 +703,31 @@ export class Workshop {
       detail: { proposal: p.id, app: p.app, round: p.round, bench },
     });
 
+    const prompt = await this.authorPromptFor(p, origin, bench, browser, token);
+    this.sessions.set(token, {
+      proposal: p.id,
+      expires_at: this.now().getTime() + (this.opts.settings.session_minutes + 10) * 60_000,
+    });
+
+    const post = this.opts.postAgent ?? postToAgent;
+    let raw: AgentRaw;
+    try {
+      raw = await post(prompt, {
+        ...this.opts.agent,
+        timeoutS: this.opts.settings.session_minutes * 60,
+        usageTag: { kind: 'workshop', ...(p.subject ? { subject: p.subject } : {}) },
+      });
+    } catch (err) {
+      raw = { ok: false, errorText: `Error calling remote tool: ${(err as Error).message}` };
+    }
+    const session = this.sessions.get(token);
+    this.sessions.delete(token);
+    p = this.opts.store.get(p.id) ?? p;
+    await this.settle(p, session, raw);
+  }
+
+  /** The author's prompt: the rubrics, KB, store rules and brief for this round, and the session to report to. */
+  private async authorPromptFor(p: Proposal, origin: OriginEntry, bench: string, browser: string, token: string): Promise<string> {
     const sections = await this.sections();
     const scoring = sections.filter((s) => s.scores);
     // One rubric body per file: a target-scoped rubric expands into a section per platform
@@ -687,12 +741,7 @@ export class Workshop {
           .catch(() => null)
       : null;
 
-    this.sessions.set(token, {
-      proposal: p.id,
-      expires_at: this.now().getTime() + (this.opts.settings.session_minutes + 10) * 60_000,
-    });
-
-    const prompt = buildAuthorPrompt({
+    return buildAuthorPrompt({
       kind: p.kind,
       app: p.app,
       repo: origin.repo,
@@ -710,22 +759,10 @@ export class Workshop {
       round: p.round,
       max_rounds: p.max_rounds,
     });
+  }
 
-    const post = this.opts.postAgent ?? postToAgent;
-    let raw: AgentRaw;
-    try {
-      raw = await post(prompt, {
-        ...this.opts.agent,
-        timeoutS: this.opts.settings.session_minutes * 60,
-        usageTag: { kind: 'workshop', ...(p.subject ? { subject: p.subject } : {}) },
-      });
-    } catch (err) {
-      raw = { ok: false, errorText: `Error calling remote tool: ${(err as Error).message}` };
-    }
-    const session = this.sessions.get(token);
-    this.sessions.delete(token);
-    p = this.opts.store.get(p.id) ?? p;
-
+  /** What the way an authoring session ended makes of the proposal. */
+  private async settle(p: Proposal, session: Session | undefined, raw: AgentRaw): Promise<void> {
     if (session?.ended?.kind === 'submit') {
       // A submit of the store's own bytes is not work to validate: it would pass, reach `ready`,
       // be refused at delivery, and hold the idle slot for ever (2026-11-02, TrelloMCP, 30 h).
@@ -743,18 +780,9 @@ export class Workshop {
       await this.cannot(p, session.ended.reason);
       return;
     }
-    // The agent's own failures are infra whenever they happen. And a session nobody opened is
-    // infra whatever the envelope said: nothing about the work was tried. Beacon's "Unknown
-    // tool" arrives as an *ok* answer, and on 2026-10-14 that, and a minute of `fetch failed`,
-    // spent every round of six proposals in seconds.
-    const text = raw.ok ? raw.text : raw.errorText;
-    const cls = !raw.ok || !session?.touched ? classify(text) : null;
-    const error =
-      cls && cls.ok === false && (cls.error === 'agent-auth' || cls.error === 'agent-busy' || cls.error === 'agent-missing')
-        ? cls.error
-        : undefined;
-    if (error || !session?.touched) {
-      if (error === 'agent-auth') {
+    const cause = infraCause(raw, Boolean(session?.touched));
+    if (cause) {
+      if (cause.error === 'agent-auth') {
         this.opts.alerts?.open({
           key: 'agent.auth',
           title: 'The agent is not logged in',
@@ -762,17 +790,8 @@ export class Workshop {
           impact: 'No audit, trial or proposal can run until the agent is logged in again.',
         });
       }
-      this.ended(p, 'infra', error ?? 'untouched');
-      await this.infra(
-        p,
-        error === 'agent-auth'
-          ? 'the agent is not logged in'
-          : error === 'agent-missing'
-            ? 'the agent cannot be reached'
-            : error === 'agent-busy'
-              ? 'the agent was busy'
-              : `the agent answered without opening the session: ${String(text ?? '').trim().slice(0, 120) || '(nothing)'}`,
-      );
+      this.ended(p, 'infra', cause.error ?? 'untouched');
+      await this.infra(p, cause.wording);
       return;
     }
     const why = raw.ok

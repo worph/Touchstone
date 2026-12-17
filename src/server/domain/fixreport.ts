@@ -41,6 +41,8 @@ interface Finding {
   severity: Severity;
 }
 
+type Repo = { repo: string; ref: string; path: string };
+
 /**
  * Some notes end with the agent's own remedy, in a sentence it marks. Splitting it out is
  * the one piece of parsing here, and it is conservative: if the marker is absent the whole
@@ -112,114 +114,136 @@ export function buildFixReport(input: FixReportInput): string | null {
   if (legs.length === 0) return null;
 
   const findings = findingsOf(input);
-  const L: string[] = [];
   const ref = legs.find((l) => l.meta.subject_ref)?.meta.subject_ref;
   const repo = ref ? parseRef(ref) : null;
 
-  L.push(`# Fix ${input.subject}${repo ? ` — ${repo.repo}` : ''}`);
-  L.push('');
-  L.push(
+  const L: string[] = [
+    `# Fix ${input.subject}${repo ? ` — ${repo.repo}` : ''}`,
+    '',
     `You are fixing one app in ${repo ? `the ${repo.repo} app store` : 'the app store'} so that it passes Touchstone's conformance audit. ` +
       `Everything below was recorded by the audit itself; the evidence is quoted verbatim and is not a summary.`,
-  );
-  L.push('');
+    '',
+    ...subjectLines(input.subject, legs, repo),
+    ...blockedLines(legs),
+    ...RULES_OF_ENGAGEMENT,
+    ...findingLines(findings),
+    ...behaviourLines(legs),
+    ...readingLines(legs),
+    ...groundLines(legs),
+    ...acceptanceLines(findings),
+    '---',
+    '',
+    `Composed by Touchstone from ${legs.map((l) => `\`${l.path}\``).join(' and ')}. ` +
+      'Those files are the full audit, including the passing evidence summarised above.',
+    '',
+  ];
 
-  // ── the facts a change needs before it is safe to make ────────────────────────────────
-  L.push('## The subject');
-  L.push('');
-  L.push(`- **App** \`${input.subject}\``);
+  return L.join('\n');
+}
+
+// ── the facts a change needs before it is safe to make ────────────────────────────────
+function subjectLines(subject: string, legs: FixReportSection[], repo: Repo | null): string[] {
+  const L: string[] = ['## The subject', '', `- **App** \`${subject}\``];
   if (repo) {
     L.push(`- **Repository** \`${repo.repo}\` at ref \`${repo.ref}\``);
     L.push(`- **Path** \`${repo.path}\` — \`${repo.path}/docker-compose.yml\` is the file most findings are about`);
   }
-  for (const leg of legs) {
-    const m = leg.meta;
-    if (m.scores === false) {
-      // A section that measures has no verdict to report and never had one. Printing
-      // `no verdict · top severity none · risk 0` would read as a section that failed to
-      // produce one, which is the opposite of what happened.
-      L.push(
-        `- **${cap(m.section)}** — ${m.status === 'blocked' ? 'not measured' : `measured: ${String(m.badge ?? 'see below')}`}` +
-          ` · ${standardLabel(m)} · read ${m.finished_at}`,
-      );
-      continue;
-    }
-    L.push(
-      `- **${cap(m.section)}** — ${m.status === 'blocked' ? 'blocked' : (m.verdict ?? 'no verdict')}` +
-        `${m.status === 'blocked' ? '' : ` · top severity ${m.top_severity} · risk ${m.risk_score}`}` +
-        ` · judged by ${standardLabel(m)} · finished ${m.finished_at}`,
-    );
-  }
+  for (const leg of legs) L.push(sectionFact(leg.meta));
   const images = legs.flatMap((l) => l.meta.images ?? []);
   if (images.length > 0) L.push(`- **Images** ${images.map((i) => `\`${i}\``).join(', ')}`);
   const commit = legs.find((l) => l.meta.commit)?.meta.commit;
   if (commit) L.push(`- **Commit audited** \`${commit}\``);
   L.push('');
+  return L;
+}
 
-  // A blocked section is a statement about the environment, and saying so here stops a reader
-  // from concluding that the part of the app it covers was checked and found fine. Invariant 4.
-  for (const leg of legs.filter((l) => l.meta.status === 'blocked')) {
-    L.push(
+/** One section's line in "The subject": its verdict, or for a measuring section its reading. */
+function sectionFact(m: AssayMeta): string {
+  if (m.scores === false) {
+    // A section that measures has no verdict to report and never had one. Printing
+    // `no verdict · top severity none · risk 0` would read as a section that failed to
+    // produce one, which is the opposite of what happened.
+    return (
+      `- **${cap(m.section)}** — ${m.status === 'blocked' ? 'not measured' : `measured: ${String(m.badge ?? 'see below')}`}` +
+      ` · ${standardLabel(m)} · read ${m.finished_at}`
+    );
+  }
+  return (
+    `- **${cap(m.section)}** — ${m.status === 'blocked' ? 'blocked' : (m.verdict ?? 'no verdict')}` +
+    `${m.status === 'blocked' ? '' : ` · top severity ${m.top_severity} · risk ${m.risk_score}`}` +
+    ` · judged by ${standardLabel(m)} · finished ${m.finished_at}`
+  );
+}
+
+// A blocked section is a statement about the environment, and saying so here stops a reader
+// from concluding that the part of the app it covers was checked and found fine. Invariant 4.
+function blockedLines(legs: FixReportSection[]): string[] {
+  return legs
+    .filter((l) => l.meta.status === 'blocked')
+    .flatMap((leg) => [
       `> The ${leg.meta.section} section could not run (\`${leg.meta.blocked_reason ?? 'unknown'}\`). That is a fact about ` +
         `Touchstone's environment, not about this app: nothing below covers what that section would have checked.`,
+      '',
+    ]);
+}
+
+// ── how to use it ─────────────────────────────────────────────────────────────────────
+const RULES_OF_ENGAGEMENT: readonly string[] = [
+  '## Rules of engagement',
+  '',
+  '1. Change only what a finding below requires. An unrelated improvement makes the fix harder to review and can break a requirement that currently passes.',
+  '2. Each finding names a **requirement id**. Those ids are what the next audit re-checks — but see **Acceptance**: they are what this audit could reach, not a guarantee that nothing else is wrong.',
+  '3. Where the audit proposed a remedy it is quoted under **Proposed fix**. Where it did not, derive one from the requirement and the evidence, and say what you chose and why.',
+  '4. `CONTRIBUTING.md` in the app repository is the normative source. Read it before changing the compose file; the audit is an application of it, not a replacement for it.',
+  '5. Do not edit anything under Touchstone — the report is a record. Fix the app.',
+  '',
+];
+
+// ── the work ──────────────────────────────────────────────────────────────────────────
+function findingLines(findings: Finding[]): string[] {
+  if (findings.length === 0) {
+    return ['## What must change', '', 'No failing requirement was recorded.', ''];
+  }
+  const L: string[] = [`## What must change (${findings.length})`, ''];
+  const critical = findings.filter((f) => f.severity === 'critical').length;
+  if (critical > 0) {
+    L.push(
+      `**${critical} of these ${critical === 1 ? 'is' : 'are'} Critical.** Touchstone's gate is unconditional: ` +
+        `any Critical finding makes the app non-compliant regardless of how much else passes. Fix ${critical === 1 ? 'it' : 'those'} first.`,
     );
     L.push('');
   }
+  findings.forEach((f, i) => L.push(...findingBlock(f, i + 1)));
+  return L;
+}
 
-  // ── how to use it ─────────────────────────────────────────────────────────────────────
-  L.push('## Rules of engagement');
-  L.push('');
-  L.push('1. Change only what a finding below requires. An unrelated improvement makes the fix harder to review and can break a requirement that currently passes.');
-  L.push('2. Each finding names a **requirement id**. Those ids are what the next audit re-checks — but see **Acceptance**: they are what this audit could reach, not a guarantee that nothing else is wrong.');
-  L.push('3. Where the audit proposed a remedy it is quoted under **Proposed fix**. Where it did not, derive one from the requirement and the evidence, and say what you chose and why.');
-  L.push('4. `CONTRIBUTING.md` in the app repository is the normative source. Read it before changing the compose file; the audit is an application of it, not a replacement for it.');
-  L.push('5. Do not edit anything under Touchstone — the report is a record. Fix the app.');
-  L.push('');
-
-  // ── the work ──────────────────────────────────────────────────────────────────────────
-  if (findings.length === 0) {
-    L.push('## What must change');
-    L.push('');
-    L.push('No failing requirement was recorded.');
-    L.push('');
-  } else {
-    L.push(`## What must change (${findings.length})`);
-    L.push('');
-    const critical = findings.filter((f) => f.severity === 'critical').length;
-    if (critical > 0) {
-      L.push(
-        `**${critical} of these ${critical === 1 ? 'is' : 'are'} Critical.** Touchstone's gate is unconditional: ` +
-          `any Critical finding makes the app non-compliant regardless of how much else passes. Fix ${critical === 1 ? 'it' : 'those'} first.`,
-      );
-      L.push('');
-    }
-
-    findings.forEach((f, i) => {
-      const { evidence, remedy } = splitRemedy(f.requirement.note);
-      L.push(`### ${i + 1}. \`${f.requirement.id}\` — ${SEVERITY_WORD[f.severity]}`);
-      L.push('');
-      if (f.requirement.requirement) L.push(`**Requirement** ${f.requirement.requirement}`);
-      L.push(`**Section** ${f.section}`);
-      if (f.requirement.unlisted) {
-        L.push('**Note** The protocol does not list this id — the audit recorded it anyway. Treat it as a real finding and expect the requirement list to gain it.');
-      }
-      L.push('');
-      L.push('**What the audit found**');
-      L.push('');
-      L.push(quote(evidence || 'No evidence was recorded.'));
-      L.push('');
-      if (remedy) {
-        L.push('**Proposed fix**');
-        L.push('');
-        L.push(quote(remedy));
-      } else {
-        L.push('**Proposed fix** — the audit did not propose one. Derive it from the requirement above.');
-      }
-      L.push('');
-    });
+function findingBlock(f: Finding, n: number): string[] {
+  const { evidence, remedy } = splitRemedy(f.requirement.note);
+  const L: string[] = [`### ${n}. \`${f.requirement.id}\` — ${SEVERITY_WORD[f.severity]}`, ''];
+  if (f.requirement.requirement) L.push(`**Requirement** ${f.requirement.requirement}`);
+  L.push(`**Section** ${f.section}`);
+  if (f.requirement.unlisted) {
+    L.push('**Note** The protocol does not list this id — the audit recorded it anyway. Treat it as a real finding and expect the requirement list to gain it.');
   }
+  L.push('');
+  L.push('**What the audit found**');
+  L.push('');
+  L.push(quote(evidence || 'No evidence was recorded.'));
+  L.push('');
+  if (remedy) {
+    L.push('**Proposed fix**');
+    L.push('');
+    L.push(quote(remedy));
+  } else {
+    L.push('**Proposed fix** — the audit did not propose one. Derive it from the requirement above.');
+  }
+  L.push('');
+  return L;
+}
 
-  // ── what the audit exercised, for the sections that have a phase plan ─────────────────
+// ── what the audit exercised, for the sections that have a phase plan ─────────────────
+function behaviourLines(legs: FixReportSection[]): string[] {
+  const L: string[] = [];
   for (const leg of legs) {
     const phases = leg.meta.phases ?? [];
     if (phases.length === 0) continue;
@@ -240,18 +264,19 @@ export function buildFixReport(input: FixReportInput): string | null {
     }
     L.push('');
   }
+  return L;
+}
 
-  // ── the ground that must not move ─────────────────────────────────────────────────────
-  const passing = legs.flatMap((l) => (l.meta.requirements ?? []).filter((r) => r.verdict === 'pass'));
-  const unverified = legs.flatMap((l) => (l.meta.requirements ?? []).filter((r) => r.verdict === 'unverified'));
-  // ── readings ───────────────────────────────────────────────────────────────────────────
-  // A section that measures rather than judges — `currency` and whatever follows it. It is
-  // kept out of "What must change" on purpose: an image being behind is not a failed
-  // requirement, it did not enter the gate, and mixing it into a numbered findings list
-  // would put "bump nginx" beside an auth bypass as if a reviewer should weigh them the
-  // same. It is here because it is the most immediately actionable thing in the document,
-  // and because the brief only ever quotes what was recorded — these numbers were measured,
-  // not proposed.
+// ── readings ───────────────────────────────────────────────────────────────────────────
+// A section that measures rather than judges — `currency` and whatever follows it. It is
+// kept out of "What must change" on purpose: an image being behind is not a failed
+// requirement, it did not enter the gate, and mixing it into a numbered findings list
+// would put "bump nginx" beside an auth bypass as if a reviewer should weigh them the
+// same. It is here because it is the most immediately actionable thing in the document,
+// and because the brief only ever quotes what was recorded — these numbers were measured,
+// not proposed.
+function readingLines(legs: FixReportSection[]): string[] {
+  const L: string[] = [];
   const readings = legs.filter((l) => l.meta.scores === false && l.meta.status === 'done');
   for (const reading of readings) {
     const state = reading.meta.badge_state;
@@ -272,7 +297,14 @@ export function buildFixReport(input: FixReportInput): string | null {
     );
     L.push('');
   }
+  return L;
+}
 
+// ── the ground that must not move ─────────────────────────────────────────────────────
+function groundLines(legs: FixReportSection[]): string[] {
+  const L: string[] = [];
+  const passing = legs.flatMap((l) => (l.meta.requirements ?? []).filter((r) => r.verdict === 'pass'));
+  const unverified = legs.flatMap((l) => (l.meta.requirements ?? []).filter((r) => r.verdict === 'unverified'));
   if (passing.length > 0) {
     L.push(`## Already passing — do not regress (${passing.length})`);
     L.push('');
@@ -288,10 +320,12 @@ export function buildFixReport(input: FixReportInput): string | null {
     );
     L.push('');
   }
+  return L;
+}
 
-  // ── done means this ───────────────────────────────────────────────────────────────────
-  L.push('## Acceptance');
-  L.push('');
+// ── done means this ───────────────────────────────────────────────────────────────────
+function acceptanceLines(findings: Finding[]): string[] {
+  const L: string[] = ['## Acceptance', ''];
   if (findings.length > 0) {
     L.push('Fixing every id below is what this audit asks for:');
     L.push('');
@@ -324,20 +358,11 @@ export function buildFixReport(input: FixReportInput): string | null {
       'Compliance is gated on severity, not on a count: one Critical outranks every pass.',
   );
   L.push('');
-
-  L.push('---');
-  L.push('');
-  L.push(
-    `Composed by Touchstone from ${legs.map((l) => `\`${l.path}\``).join(' and ')}. ` +
-      'Those files are the full audit, including the passing evidence summarised above.',
-  );
-  L.push('');
-
-  return L.join('\n');
+  return L;
 }
 
 /** `Yundera/AppStore@main:Apps/SegmentPlayer` → its three parts. */
-function parseRef(ref: string): { repo: string; ref: string; path: string } | null {
+function parseRef(ref: string): Repo | null {
   const match = /^([^@]+)@([^:]+):(.+)$/.exec(ref.trim());
   if (!match) return null;
   return { repo: match[1]!, ref: match[2]!, path: match[3]! };

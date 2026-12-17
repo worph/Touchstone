@@ -974,6 +974,30 @@ function backlogReason(
  * single-flight scheduler again, with the difference that the next run is whichever line's
  * head is oldest rather than whatever claim happened to be first.
  */
+/** One thing that can take a bench, as the concurrent walk sees it. */
+type Candidate =
+  | { kind: 'audit'; cell: Cell; line: LineKey; at: number; requested: boolean }
+  | { kind: 'trial'; slug: string; subject: string; line: LineKey; at: number; requested: boolean }
+  | { kind: 'workshop'; id: string; label: string; line: LineKey; at: number; requested: boolean };
+
+/** At the same instant a trial goes first, which is the tie `decideSingle` breaks the same way. */
+const KIND_TIE: Record<Candidate['kind'], number> = { trial: 0, audit: 1, workshop: 2 };
+
+/** What a tick may still spend: free benches per line, and browsers from one shared pool. */
+interface Budget {
+  benches: Record<LineKey, number>;
+  browsers: number;
+}
+
+function parseAt(iso: string | undefined): number {
+  const t = Date.parse(iso ?? '');
+  return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
+}
+
+function describeCandidate(c: Candidate): string {
+  return c.kind === 'trial' ? `trial of ${c.subject}` : c.kind === 'workshop' ? `workshop — ${c.label}` : c.cell.subject;
+}
+
 function decideConcurrent(input: PolicyInput, free: NonNullable<PolicyInput['free']>): TickDecision {
   const { schedule, reclaimed, busy, unparked, eligible, restandard, rechanged, reflagged, parked, tier } =
     plan(input);
@@ -987,36 +1011,84 @@ function decideConcurrent(input: PolicyInput, free: NonNullable<PolicyInput['fre
   };
 
   const armed = input.armed ?? true;
-  const available = (line: LineKey): boolean => input.capabilities[line]?.available ?? true;
-  const needs = (line: LineKey) => input.needs?.[line] ?? { bench: true, browser: true };
-  const requested = (c: Cell): boolean => reflagged.has(cellKey(c.subject, c.line));
-  const tierOfCell = (c: Cell): number => tier.get(cellKey(c.subject, c.line)) ?? TIER.stale;
-  const benches: Record<LineKey, number> = { ...free.benches };
-  let browsers = free.browsers;
+  const budget: Budget = { benches: { ...free.benches }, browsers: free.browsers };
   // What a disarmed tick *would* start, spent from a copy: those dispatches are logged as a
   // dry run and never started, so they must neither take a pair nor hold a line from work
   // that will run — and without a budget of their own every due cell would be "dispatched".
-  const dryBenches: Record<LineKey, number> = { ...free.benches };
-  let dryBrowsers = free.browsers;
+  const dryBudget: Budget = { benches: { ...free.benches }, browsers: free.browsers };
+  const candidates = servedOrder(input, { schedule, eligible, reflagged, tier });
 
-  const askedAt = (c: Cell): number => {
-    const t = Date.parse(schedule[c.subject]?.flagged_at ?? '');
-    return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
+  // ── the walk ────────────────────────────────────────────────────────────────────────────
+  const holds = new Map<LineKey, LineHold>();
+  /** What set each line's hold, so a workshop held behind it can say what it waits for. */
+  const heldBy = new Map<LineKey, string>();
+  const hold = (c: Candidate, why: LineHold['why'], reason: string): void => {
+    if (holds.has(c.line)) return;
+    const waiting = c.requested ? describeCandidate(c) : undefined;
+    holds.set(c.line, { line: c.line, why, reason, ...(waiting ? { waiting_on: waiting } : {}) });
+    heldBy.set(c.line, describeCandidate(c));
   };
-  const parseAt = (iso: string | undefined): number => {
-    const t = Date.parse(iso ?? '');
-    return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
-  };
+  const dispatches: Dispatch[] = [];
+  let workshopHold: string | undefined;
 
-  // ── the candidates, in the order they are served — requirements §26 ───────────────────
-  // **Foreground** is everything a person is waiting for, first asked first served, whatever
-  // kind of work it is. **Background** is the loop's own work, by tier. One list, one walk:
-  // the workshop used to be a separate block after it with holds of its own, and that is how
-  // an operator's proposal came to wait behind a trial asked for an hour later.
-  type Candidate =
-    | { kind: 'audit'; cell: Cell; line: LineKey; at: number; requested: boolean }
-    | { kind: 'trial'; slug: string; subject: string; line: LineKey; at: number; requested: boolean }
-    | { kind: 'workshop'; id: string; label: string; line: LineKey; at: number; requested: boolean };
+  for (const c of candidates) {
+    const want = input.needs?.[c.line] ?? { bench: true, browser: true };
+    // A disarmed loop decides its backlog and starts none of it (`runTick`'s `mayStart`).
+    const dry = c.kind === 'audit' && !c.requested && !armed;
+
+    if (!dry && holds.has(c.line)) {
+      if (c.kind === 'workshop') workshopHold = heldBehind(c, heldBy.get(c.line), holds.get(c.line)!.reason);
+      continue;
+    }
+
+    const spend = dry ? dryBudget : budget;
+    const refusal = refusalOf(c, want, spend, input, free);
+    if (refusal) {
+      if (dry) continue;
+      hold(c, refusal.why, refusal.reason);
+      if (c.kind === 'workshop') workshopHold = refusal.reason;
+      continue;
+    }
+
+    take(spend, c.line, want);
+    dispatches.push(dispatchFor(c, input, schedule, { restandard, rechanged, reflagged }));
+  }
+
+  return decisionOf(input, base, dispatches, [...holds.values()], workshopHold, candidates.length);
+}
+
+/** What a workshop held behind a line says it waits for: the candidate that set the hold, if not itself. */
+function heldBehind(c: Candidate, by: string | undefined, reason: string): string {
+  return by && by !== describeCandidate(c) ? `waits for ${by} — ${reason}` : reason;
+}
+
+/** Spend one (bench, browser) pair, as much of it as the line needs, from a budget. */
+function take(budget: Budget, line: LineKey, want: { bench: boolean; browser: boolean }): void {
+  if (want.bench && line in budget.benches) budget.benches[line]! -= 1;
+  if (want.browser) budget.browsers -= 1;
+}
+
+/**
+ * The candidates, in the order they are served — requirements §26.
+ *
+ * **Foreground** is everything a person is waiting for, first asked first served, whatever
+ * kind of work it is. **Background** is the loop's own work, by tier. One list, one walk:
+ * the workshop used to be a separate block after it with holds of its own, and that is how
+ * an operator's proposal came to wait behind a trial asked for an hour later.
+ */
+function servedOrder(
+  input: PolicyInput,
+  { schedule, eligible, reflagged, tier }: {
+    schedule: Record<string, SubjectSchedule>;
+    eligible: Cell[];
+    reflagged: ReadonlySet<string>;
+    tier: ReadonlyMap<string, BacklogTier>;
+  },
+): Candidate[] {
+  const requested = (c: Cell): boolean => reflagged.has(cellKey(c.subject, c.line));
+  const tierOfCell = (c: Cell): number => tier.get(cellKey(c.subject, c.line)) ?? TIER.stale;
+  const askedAt = (c: Cell): number => parseAt(schedule[c.subject]?.flagged_at);
+
   const trialCandidates = (input.queuedTrials ?? []).map((t): Candidate => ({
     kind: 'trial',
     slug: t.slug,
@@ -1038,7 +1110,6 @@ function decideConcurrent(input: PolicyInput, free: NonNullable<PolicyInput['fre
       }
     : undefined;
 
-  const KIND_TIE: Record<Candidate['kind'], number> = { trial: 0, audit: 1, workshop: 2 };
   const asks: Candidate[] = [
     ...eligible
       .filter(requested)
@@ -1050,142 +1121,104 @@ function decideConcurrent(input: PolicyInput, free: NonNullable<PolicyInput['fre
   // trial goes first, which is the tie `decideSingle` breaks the same way.
   asks.sort((a, b) => (a.at !== b.at ? a.at - b.at : KIND_TIE[a.kind] - KIND_TIE[b.kind]));
 
-  const backlog = eligible
-    .filter((c) => !requested(c))
-    .map((cell): Candidate => ({ kind: 'audit', cell, line: cell.line, at: Number.NaN, requested: false }));
-  const above = backlog.filter((c) => c.kind === 'audit' && tierOfCell(c.cell) < TIER.workshop);
-  const below = backlog.filter((c) => c.kind === 'audit' && tierOfCell(c.cell) > TIER.workshop);
+  const backlog = eligible.filter((c) => !requested(c));
+  const auditOf = (cell: Cell): Candidate => ({ kind: 'audit', cell, line: cell.line, at: Number.NaN, requested: false });
+  const above = backlog.filter((c) => tierOfCell(c) < TIER.workshop).map(auditOf);
+  const below = backlog.filter((c) => tierOfCell(c) > TIER.workshop).map(auditOf);
   // The workshop's own tier: validation it already started finishes before it authors more.
   const workshopTier: Candidate[] = [
     ...trialCandidates.filter((c) => !c.requested).sort((a, b) => a.at - b.at),
     ...(workshopCandidate && !workshopCandidate.requested ? [workshopCandidate] : []),
   ];
-  const candidates: Candidate[] = [...asks, ...above, ...workshopTier, ...below];
+  return [...asks, ...above, ...workshopTier, ...below];
+}
 
-  // ── the walk ────────────────────────────────────────────────────────────────────────────
-  const holds = new Map<LineKey, LineHold>();
-  /** What set each line's hold, so a workshop held behind it can say what it waits for. */
-  const heldBy = new Map<LineKey, string>();
-  const describe = (c: Candidate): string =>
-    c.kind === 'trial' ? `trial of ${c.subject}` : c.kind === 'workshop' ? `workshop — ${c.label}` : c.cell.subject;
-  const hold = (c: Candidate, why: LineHold['why'], reason: string): void => {
-    if (holds.has(c.line)) return;
-    const waiting = c.requested ? describe(c) : undefined;
-    holds.set(c.line, { line: c.line, why, reason, ...(waiting ? { waiting_on: waiting } : {}) });
-    heldBy.set(c.line, describe(c));
-  };
-  const dispatches: Dispatch[] = [];
-  let workshopHold: string | undefined;
-
-  for (const c of candidates) {
-    const want = needs(c.line);
-    // A disarmed loop decides its backlog and starts none of it (`runTick`'s `mayStart`).
-    const dry = c.kind === 'audit' && !c.requested && !armed;
-
-    if (!dry && holds.has(c.line)) {
-      if (c.kind === 'workshop') {
-        const by = heldBy.get(c.line);
-        workshopHold =
-          by && by !== describe(c) ? `waits for ${by} — ${holds.get(c.line)!.reason}` : holds.get(c.line)!.reason;
-      }
-      continue;
-    }
-
-    const refuse = (why: LineHold['why'], reason: string): void => {
-      if (dry) return;
-      hold(c, why, reason);
-      if (c.kind === 'workshop') workshopHold = reason;
-    };
-
-    if (!available(c.line)) {
-      const note = input.capabilities[c.line]?.note;
-      refuse('gated', `${gateText([c.line])}${note ? ` — ${note}` : ''}`);
-      continue;
-    }
-    if (want.browser && free.browsersHealthy === 0) {
-      refuse('gated', 'no usable browser');
-      continue;
-    }
-    // A line no pool counts is not managed here (`resolveCapabilities` records it), so it is
-    // never "full" — the same "absent means available" this file's gate has always used.
-    const pool = dry ? dryBenches : benches;
-    if (want.bench && c.line in pool && pool[c.line]! <= 0) {
-      // **Resting is not busy.** The transition gap (`services/leases.ts`) takes a bench out
-      // of the free count for `cooldown_min` after every job, and "every bench is in use"
-      // would send somebody to look for a run that is not there.
-      const rest = free.resting?.[c.line];
-      if (rest && rest.count > 0) {
-        const mins = rest.until ? Math.max(1, Math.ceil((Date.parse(rest.until) - input.now.getTime()) / 60_000)) : undefined;
-        refuse('resting', `transition — a ${c.line} bench is free again${mins ? ` in ${mins}m` : ' shortly'}`);
-      } else {
-        refuse('full', `every ${c.line} bench is in use`);
-      }
-      continue;
-    }
-    if (want.browser && (dry ? dryBrowsers : browsers) <= 0) {
-      refuse('full', 'every browser is in use');
-      continue;
-    }
-
-    if (want.bench && c.line in pool) pool[c.line]! -= 1;
-    if (want.browser) {
-      if (dry) dryBrowsers -= 1;
-      else browsers -= 1;
-    }
-
-    if (c.kind === 'trial') {
-      dispatches.push({
-        action: 'trial',
-        trial: c.slug,
-        line: c.line,
-        source: c.requested ? 'requested' : 'workshop',
-        reason: c.requested ? `requested — trial of ${c.subject}` : `workshop — validating ${c.subject}`,
-      });
-      continue;
-    }
-    if (c.kind === 'workshop') {
-      dispatches.push({
-        action: 'workshop',
-        workshop: c.id,
-        line: c.line,
-        source: 'workshop',
-        reason: `workshop — ${c.label}`,
-      });
-      continue;
-    }
-    const { subject, line } = c.cell;
-    const reason = c.requested
-      ? 'requested — somebody asked for this app'
-      : backlogReason(input, c.cell, { restandard, rechanged, reflagged });
-    const scope = scopeOf(input, line);
-    dispatches.push({
-      action: 'audit',
-      subject,
-      line,
-      ...(scope.length > 0 ? { sections: scope } : {}),
-      source: c.requested ? 'requested' : 'backlog',
-      reason,
-      try_n: (cellOf(schedule[subject], line)?.try_n ?? 0) + 1,
-    });
+/** Why a candidate cannot start on what is left of the budget, or null when it can. */
+function refusalOf(
+  c: Candidate,
+  want: { bench: boolean; browser: boolean },
+  budget: Budget,
+  input: PolicyInput,
+  free: NonNullable<PolicyInput['free']>,
+): { why: LineHold['why']; reason: string } | null {
+  if (!(input.capabilities[c.line]?.available ?? true)) {
+    const note = input.capabilities[c.line]?.note;
+    return { why: 'gated', reason: `${gateText([c.line])}${note ? ` — ${note}` : ''}` };
   }
+  if (want.browser && free.browsersHealthy === 0) return { why: 'gated', reason: 'no usable browser' };
+  // A line no pool counts is not managed here (`resolveCapabilities` records it), so it is
+  // never "full" — the same "absent means available" this file's gate has always used.
+  if (want.bench && c.line in budget.benches && budget.benches[c.line]! <= 0) {
+    // **Resting is not busy.** The transition gap (`services/leases.ts`) takes a bench out
+    // of the free count for `cooldown_min` after every job, and "every bench is in use"
+    // would send somebody to look for a run that is not there.
+    const rest = free.resting?.[c.line];
+    if (rest && rest.count > 0) {
+      const mins = rest.until ? Math.max(1, Math.ceil((Date.parse(rest.until) - input.now.getTime()) / 60_000)) : undefined;
+      return { why: 'resting', reason: `transition — a ${c.line} bench is free again${mins ? ` in ${mins}m` : ' shortly'}` };
+    }
+    return { why: 'full', reason: `every ${c.line} bench is in use` };
+  }
+  if (want.browser && budget.browsers <= 0) return { why: 'full', reason: 'every browser is in use' };
+  return null;
+}
 
-  const held = [...holds.values()];
+/** The dispatch a concurrent candidate that can start becomes. */
+function dispatchFor(
+  c: Candidate,
+  input: PolicyInput,
+  schedule: Record<string, SubjectSchedule>,
+  marks: { restandard: ReadonlySet<string>; rechanged: ReadonlySet<string>; reflagged: ReadonlySet<string> },
+): Dispatch {
+  if (c.kind === 'trial') {
+    return {
+      action: 'trial',
+      trial: c.slug,
+      line: c.line,
+      source: c.requested ? 'requested' : 'workshop',
+      reason: c.requested ? `requested — trial of ${c.subject}` : `workshop — validating ${c.subject}`,
+    };
+  }
+  if (c.kind === 'workshop') {
+    return {
+      action: 'workshop',
+      workshop: c.id,
+      line: c.line,
+      source: 'workshop',
+      reason: `workshop — ${c.label}`,
+    };
+  }
+  const { subject, line } = c.cell;
+  const reason = c.requested
+    ? 'requested — somebody asked for this app'
+    : backlogReason(input, c.cell, marks);
+  const scope = scopeOf(input, line);
+  return {
+    action: 'audit',
+    subject,
+    line,
+    ...(scope.length > 0 ? { sections: scope } : {}),
+    source: c.requested ? 'requested' : 'backlog',
+    reason,
+    try_n: (cellOf(schedule[subject], line)?.try_n ?? 0) + 1,
+  };
+}
+
+/** The walk's dispatches and holds, as the tick's decision: what starts first, and what held. */
+function decisionOf(
+  input: PolicyInput,
+  base: { backlog: number; reclaimed: Reclaim[]; unparked: Cell[]; parked: number },
+  dispatches: Dispatch[],
+  held: LineHold[],
+  workshopHold: string | undefined,
+  candidates: number,
+): TickDecision {
+  const armed = input.armed ?? true;
   const gated = held.filter((h) => h.why === 'gated').map((h) => h.line);
   // The headline is the first dispatch that will actually start; a disarmed tick's dry
   // backlog only headlines when nothing real did.
   const first = dispatches.find((d) => armed || d.source !== 'backlog') ?? dispatches[0];
   const waitingOn = held.find((h) => h.waiting_on)?.waiting_on;
-
-  let reason: string;
-  if (first) {
-    reason = first.reason;
-  } else if (candidates.length === 0) {
-    reason = emptyReason(input, parked.length);
-  } else if (held.length === 1) {
-    reason = held[0]!.reason;
-  } else {
-    reason = held.map((h) => `${h.line}: ${h.reason}`).join(' · ');
-  }
 
   return {
     ...base,
@@ -1196,13 +1229,27 @@ function decideConcurrent(input: PolicyInput, free: NonNullable<PolicyInput['fre
     ...(first ? { source: first.source, line: first.line } : {}),
     ...(first?.sections ? { sections: first.sections } : {}),
     ...(first?.try_n !== undefined ? { try_n: first.try_n } : {}),
-    reason,
+    reason: headlineReason(input, first, held, candidates, base.parked),
     dispatches,
     ...(workshopHold ? { workshop_hold: workshopHold } : {}),
     ...(held.length > 0 ? { held } : {}),
     ...(gated.length > 0 ? { gated } : {}),
     ...(!first && waitingOn ? { waiting_on: waitingOn } : {}),
   };
+}
+
+/** The tick's one-line reason: what starts, or why nothing can. */
+function headlineReason(
+  input: PolicyInput,
+  first: Dispatch | undefined,
+  held: LineHold[],
+  candidates: number,
+  parked: number,
+): string {
+  if (first) return first.reason;
+  if (candidates === 0) return emptyReason(input, parked);
+  if (held.length === 1) return held[0]!.reason;
+  return held.map((h) => `${h.line}: ${h.reason}`).join(' · ');
 }
 
 /** The gate's wording, kept as the single-flight path words it so the transition log reads alike. */
