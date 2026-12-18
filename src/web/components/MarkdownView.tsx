@@ -158,6 +158,22 @@ export function MissingReport({ path, onReassay }: { path: string; onReassay?: (
   );
 }
 
+/**
+ * Which sections have a report, in archive order, and which one the pane opens: the picked one
+ * while it still has a record, else the first that does. Nothing here names a section.
+ */
+export function openSection(
+  sections: Record<Section, AssayRecord | null> | undefined,
+  selected: Section | null,
+): { reported: Section[]; current: Section | null; rec: AssayRecord | null; file: string | null } {
+  const reported: Section[] = Object.entries(sections ?? {})
+    .filter(([, rec]) => rec)
+    .map(([id]) => id);
+  const current = (selected && reported.includes(selected) ? selected : reported[0]) ?? null;
+  const rec = current ? (sections?.[current] ?? null) : null;
+  return { reported, current, rec, file: rec?.file ?? null };
+}
+
 export interface ReportPaneProps {
   /** The sections that have a report, in archive order — one tab each when there are two or more. */
   reported: Section[];

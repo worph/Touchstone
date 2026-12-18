@@ -8,9 +8,9 @@
  * Neither of these knows what is being measured. The badge is a string the executor wrote and
  * the table is whatever columns it asked for.
  */
-import type { AssayRecord } from '@shared/types';
+import type { AssayRecord, SubjectState } from '@shared/types';
 
-import { daysSince, readingColumns, readingRows, type Reading } from '../lib/reading';
+import { daysSince, readingColumns, readingOf, readingRows, readingSections, type Reading } from '../lib/reading';
 
 /**
  * The cell. `unknown` is drawn as its own state and never as a pale success — the whole point
@@ -122,5 +122,17 @@ export function ReadingPanel({ reading }: { reading: Reading }) {
         </>
       )}
     </section>
+  );
+}
+
+/** Every reading one subject (or trial) carries, one panel each, in the page's stack. */
+export function ReadingPanels({ subject }: { subject: SubjectState }) {
+  return (
+    <>
+      {readingSections([subject]).map((id) => {
+        const reading = readingOf(subject, id);
+        return reading ? <div style={{ marginTop: 14 }} key={id}><ReadingPanel reading={reading} /></div> : null;
+      })}
+    </>
   );
 }

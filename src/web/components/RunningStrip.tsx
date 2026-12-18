@@ -74,6 +74,22 @@ function Authoring({ live, compact }: { live: WorkshopLive; compact: boolean }) 
   );
 }
 
+/** The sentence a screen reader hears for one run: what, where, which sections, how far. */
+function stripLabel(
+  live: LiveRun,
+  platform: string | null,
+  sections: string[],
+  clock: string,
+  counted: string,
+  others: number,
+): string {
+  return (
+    `Auditing ${subjectName(live.subject)}${platform ? ` on ${platform}` : ''}${sections.length > 0 ? `, ${sections.join(' and ')}` : ''}, running ${clock}` +
+    (counted ? `, ${counted} requirements settled` : '') +
+    (others > 0 ? `, and ${others} more` : '')
+  );
+}
+
 function OneRun({
   run: live,
   compact = false,
@@ -94,21 +110,10 @@ function OneRun({
   const sections = live.sections ?? [];
   const platform = live.target_label ?? live.target ?? null;
 
-  const label =
-    `Auditing ${subjectName(live.subject)}${platform ? ` on ${platform}` : ''}${sections.length > 0 ? `, ${sections.join(' and ')}` : ''}, running ${clock}` +
-    (counted ? `, ${counted} requirements settled` : '') +
-    (others > 0 ? `, and ${others} more` : '');
+  const label = stripLabel(live, platform, sections, clock, counted, others);
 
   if (compact) {
-    return (
-      <Link className="run-strip run-strip--compact" to={`/s/${encodeURIComponent(live.subject)}`} aria-label={label}>
-        <span className="run-strip__mark" aria-hidden="true">◴</span>
-        <span className="run-strip__name">{subjectName(live.subject)}</span>
-        <span className="run-strip__clock num">{clock}</span>
-        {others > 0 ? <span className="run-strip__queued num">×{others + 1}</span> : null}
-        {waiting > 0 ? <span className="run-strip__queued num">+{waiting}</span> : null}
-      </Link>
-    );
+    return <CompactRun live={live} label={label} clock={clock} others={others} waiting={waiting} />;
   }
 
   return (
@@ -144,6 +149,31 @@ function OneRun({
           functional half has no bench ({live.degraded_reason.replace(/_/g, ' ')})
         </span>
       ) : null}
+    </Link>
+  );
+}
+
+/** The phone header's one line: the run's name and clock, and how many more are on or waiting. */
+function CompactRun({
+  live,
+  label,
+  clock,
+  others,
+  waiting,
+}: {
+  live: LiveRun;
+  label: string;
+  clock: string;
+  others: number;
+  waiting: number;
+}) {
+  return (
+    <Link className="run-strip run-strip--compact" to={`/s/${encodeURIComponent(live.subject)}`} aria-label={label}>
+      <span className="run-strip__mark" aria-hidden="true">◴</span>
+      <span className="run-strip__name">{subjectName(live.subject)}</span>
+      <span className="run-strip__clock num">{clock}</span>
+      {others > 0 ? <span className="run-strip__queued num">×{others + 1}</span> : null}
+      {waiting > 0 ? <span className="run-strip__queued num">+{waiting}</span> : null}
     </Link>
   );
 }

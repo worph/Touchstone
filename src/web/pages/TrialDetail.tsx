@@ -30,19 +30,19 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import type { TrialComparison, TrialRecord } from '@shared/trials';
-import type { Section } from '@shared/types';
+import type { AssayRecord, Section } from '@shared/types';
 import { subjectName } from '@shared/subject';
 import LegCard, { StandardTag, verdictSections } from '../components/LegCard';
-import { ReportPane } from '../components/MarkdownView';
-import { ReadingPanel } from '../components/Reading';
+import { openSection, ReportPane } from '../components/MarkdownView';
+import { ReadingPanels } from '../components/Reading';
 import { RequirementsPanel } from '../components/RequirementList';
 import StatusCell, { StatusLegend } from '../components/StatusCell';
+import { RiskFigure } from '../components/SubjectHead';
 import { EmptyState, Loading, Notice } from '../components/Ui';
 import { deleteTrial, getTrial, getTrialReport } from '../data/client';
 import { useRunStatus } from '../data/runStatus';
 import { useAsync } from '../hooks/useAsync';
-import { num, since } from '../lib/format';
-import { readingOf, readingSections } from '../lib/reading';
+import { since } from '../lib/format';
 import { liveForSubject } from '../lib/run';
 import { displayFacts } from '../lib/status';
 
@@ -88,6 +88,82 @@ function sourceOf(t: TrialRecord): string {
   return t.upload_id ? `upload ${t.upload_id}` : t.source_url;
 }
 
+/** What the trial audited and against what: the app and its source, the store, the standard, how far it got. */
+function TrialRefs({ t, currentRec }: { t: TrialRecord; currentRec: AssayRecord | null }) {
+  return (
+    <div className="subject-refs">
+      <div className="ref-line">
+        {t.apps_path}/{t.subject} <span className="dim">from {sourceOf(t)}</span>
+      </div>
+      <div className="ref-line">
+        <span className="tag">judged against {t.repo}</span>
+        {/* What the trial is *about*, and the honest answer when it is about nothing
+            the store has yet — which is a normal PR, not a defect. */}
+        {t.compare_to ? (
+          <Link className="tag tag--link" to={`/s/${encodeURIComponent(t.compare_to)}`}>
+            compared against {subjectName(t.compare_to)}
+          </Link>
+        ) : (
+          <span className="tag">new app · nothing to compare</span>
+        )}
+        {currentRec ? <StandardTag meta={currentRec.meta} section={currentRec.meta.section} /> : null}
+        {/* `since` already ends in "ago" — the panel this replaced said "1h ago ago". */}
+        <span className="tag">
+          {t.finished_at ? `finished ${since(t.finished_at)}` : 'running'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The comparison: each section's trial result beside what the subject carries today. */
+function ComparisonPanel({ comparison }: { comparison: TrialComparison[] }) {
+  return (
+    <section className="panel" style={{ marginTop: 14 }}>
+      <div className="pane-head">
+        <span className="section-title">this store, against what the app carries now</span>
+      </div>
+      <div className="tbl-wrap">
+        <table className="tbl trial-table">
+          <thead>
+            <tr>
+              <th>Section</th>
+              <th>This store</th>
+              <th>Currently</th>
+            </tr>
+          </thead>
+          <tbody>
+            {comparison.map((row) => (
+              <ComparisonRow key={row.section} row={row} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <StatusLegend />
+    </section>
+  );
+}
+
+/** The report pane's place when the trial wrote no section: still running, or ended early. */
+function TrialNeverReported({ live }: { live: boolean }) {
+  const copy = live
+    ? {
+        glyph: '◴',
+        title: 'This trial is running',
+        sub: 'There is nothing to read yet. The report is written when the run finishes, and this page picks it up on reload.',
+      }
+    : {
+        glyph: '⬜',
+        title: 'This trial produced no report',
+        sub: 'It ended before any section was written down. Nothing here is a statement about the app.',
+      };
+  return (
+    <div className="panel" style={{ marginTop: 14 }}>
+      <EmptyState glyph={copy.glyph} title={copy.title} sub={copy.sub} />
+    </div>
+  );
+}
+
 export default function TrialDetail() {
   const { slug = '' } = useParams();
   const navigate = useNavigate();
@@ -105,13 +181,12 @@ export default function TrialDetail() {
   const state = detail.data?.state;
 
   /** Which sections have a report to read, and which one is open. */
-  const reported: Section[] = useMemo(
-    () => Object.entries(state?.sections ?? {}).filter(([, rec]) => rec).map(([id]) => id),
-    [state],
-  );
-  const currentSection = (selectedSection && reported.includes(selectedSection) ? selectedSection : reported[0]) ?? null;
-  const currentRec = currentSection ? (state?.sections?.[currentSection] ?? null) : null;
-  const currentFile = currentRec?.file ?? null;
+  const {
+    reported,
+    current: currentSection,
+    rec: currentRec,
+    file: currentFile,
+  } = useMemo(() => openSection(state?.sections, selectedSection), [state, selectedSection]);
 
   const report = useAsync(
     () => (currentFile ? getTrialReport(slug, currentFile) : Promise.resolve(null)),
@@ -152,39 +227,13 @@ export default function TrialDetail() {
               {t.subject}
             </h1>
             <div style={{ flex: 1 }} />
-            <div style={{ textAlign: 'right' }}>
-              <div className="num" style={{ fontSize: 18, fontWeight: 600 }}>
-                {never ? '—' : num(state.risk)}
-              </div>
-              <div className="section-title">risk</div>
-            </div>
+            <RiskFigure risk={state.risk} never={never} />
             <button className="btn" type="button" disabled={removing} onClick={remove}>
               {removing ? 'Removing…' : 'Remove trial'}
             </button>
           </div>
 
-          <div className="subject-refs">
-            <div className="ref-line">
-              {t.apps_path}/{t.subject} <span className="dim">from {sourceOf(t)}</span>
-            </div>
-            <div className="ref-line">
-              <span className="tag">judged against {t.repo}</span>
-              {/* What the trial is *about*, and the honest answer when it is about nothing
-                  the store has yet — which is a normal PR, not a defect. */}
-              {t.compare_to ? (
-                <Link className="tag tag--link" to={`/s/${encodeURIComponent(t.compare_to)}`}>
-                  compared against {subjectName(t.compare_to)}
-                </Link>
-              ) : (
-                <span className="tag">new app · nothing to compare</span>
-              )}
-              {currentRec ? <StandardTag meta={currentRec.meta} section={currentRec.meta.section} /> : null}
-              {/* `since` already ends in "ago" — the panel this replaced said "1h ago ago". */}
-              <span className="tag">
-                {t.finished_at ? `finished ${since(t.finished_at)}` : 'running'}
-              </span>
-            </div>
-          </div>
+          <TrialRefs t={t} currentRec={currentRec} />
         </div>
 
         {/* One card per section this trial produced, plus any the run in flight is adding. */}
@@ -211,51 +260,17 @@ export default function TrialDetail() {
         vocabulary does real work, because `blocked` and a failing verdict sit one column
         apart and mean opposite things about the app.
       */}
-      <section className="panel" style={{ marginTop: 14 }}>
-        <div className="pane-head">
-          <span className="section-title">this store, against what the app carries now</span>
-        </div>
-        <div className="tbl-wrap">
-          <table className="tbl trial-table">
-            <thead>
-              <tr>
-                <th>Section</th>
-                <th>This store</th>
-                <th>Currently</th>
-              </tr>
-            </thead>
-            <tbody>
-              {comparison.map((row) => (
-                <ComparisonRow key={row.section} row={row} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <StatusLegend />
-      </section>
+      <ComparisonPanel comparison={comparison} />
 
       {/* Every reading this trial took — one panel each, above the report for the same reason
           the subject page puts them there: they are the cheapest thing on the page to act on. */}
-      {readingSections([state]).map((id) => {
-        const reading = readingOf(state, id);
-        return reading ? <div style={{ marginTop: 14 }} key={id}><ReadingPanel reading={reading} /></div> : null;
-      })}
+      <ReadingPanels subject={state} />
 
       {/* What was actually checked, for the section open below. */}
       <RequirementsPanel rec={currentRec} />
 
       {never ? (
-        <div className="panel" style={{ marginTop: 14 }}>
-          <EmptyState
-            glyph={live ? '◴' : '⬜'}
-            title={live ? 'This trial is running' : 'This trial produced no report'}
-            sub={
-              live
-                ? 'There is nothing to read yet. The report is written when the run finishes, and this page picks it up on reload.'
-                : 'It ended before any section was written down. Nothing here is a statement about the app.'
-            }
-          />
-        </div>
+        <TrialNeverReported live={live !== null} />
       ) : (
         <ReportPane
           reported={reported}

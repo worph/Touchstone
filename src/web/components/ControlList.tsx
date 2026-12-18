@@ -109,34 +109,62 @@ function Row({ row, onSet, onReset, busy }: { row: ControlRow } & Omit<ControlLi
             {row.value ? 'On' : 'Off'}
           </button>
         ) : (
-          <>
-            <input
-              className="control ctl-input"
-              type="number"
-              inputMode="numeric"
-              value={draft}
-              {...(row.min === undefined ? {} : { min: row.min })}
-              {...(row.max === undefined ? {} : { max: row.max })}
-              disabled={busy || !row.settable}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && dirty) void run(() => onSet(row.key, Number(draft)));
-                if (e.key === 'Escape') setDraft(String(row.value));
-              }}
-              aria-label={row.label}
-            />
-            {row.unit ? <span className="ctl-unit">{row.unit}</span> : null}
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={busy || !dirty || !row.settable}
-              onClick={() => void run(() => onSet(row.key, Number(draft)))}
-            >
-              Save
-            </button>
-          </>
+          <NumberSetter
+            row={row}
+            draft={draft}
+            setDraft={setDraft}
+            dirty={dirty}
+            busy={busy}
+            onSave={() => void run(() => onSet(row.key, Number(draft)))}
+          />
         )}
       </div>
     </div>
+  );
+}
+
+/** A number control's box: edited freely, committed on Save or Enter, abandoned on Escape. */
+function NumberSetter({
+  row,
+  draft,
+  setDraft,
+  dirty,
+  busy,
+  onSave,
+}: {
+  row: ControlRow;
+  draft: string;
+  setDraft: (value: string) => void;
+  dirty: boolean;
+  busy: boolean;
+  onSave: () => void;
+}) {
+  return (
+    <>
+      <input
+        className="control ctl-input"
+        type="number"
+        inputMode="numeric"
+        value={draft}
+        {...(row.min === undefined ? {} : { min: row.min })}
+        {...(row.max === undefined ? {} : { max: row.max })}
+        disabled={busy || !row.settable}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && dirty) onSave();
+          if (e.key === 'Escape') setDraft(String(row.value));
+        }}
+        aria-label={row.label}
+      />
+      {row.unit ? <span className="ctl-unit">{row.unit}</span> : null}
+      <button
+        type="button"
+        className="btn btn--sm"
+        disabled={busy || !dirty || !row.settable}
+        onClick={onSave}
+      >
+        Save
+      </button>
+    </>
   );
 }

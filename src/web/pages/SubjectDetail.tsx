@@ -7,10 +7,12 @@
  * is the sentence this page exists to print.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import type { Section } from '@shared/types';
-import { ReportPane } from '../components/MarkdownView';
+import type { SubjectDetail as SubjectDetailData } from '../types';
+import { openSection, ReportPane } from '../components/MarkdownView';
 import { EmptyState, Loading, Notice } from '../components/Ui';
 import { getReport, getSubject } from '../data/client';
 import { useAsync } from '../hooks/useAsync';
@@ -21,8 +23,7 @@ import LegCard, { StandardTag, verdictSections } from '../components/LegCard';
 import { RequirementsPanel } from '../components/RequirementList';
 import RunCard from '../components/RunCard';
 import StandardChip, { DelistedChip, VersionChip } from '../components/StandardChip';
-import { ReadingPanel } from '../components/Reading';
-import { readingOf, readingSections } from '../lib/reading';
+import { ReadingPanels } from '../components/Reading';
 import { RiskFigure, SubjectRefs } from '../components/SubjectHead';
 import { hasFixWork } from '../lib/overview';
 import { useRunStatus } from '../data/runStatus';
@@ -59,12 +60,12 @@ export default function SubjectDetail() {
    * that is `static`, which is also the one that most often has a body, but nothing here
    * names it.
    */
-  const reported: Section[] = Object.entries(subject?.sections ?? {})
-    .filter(([, rec]) => rec)
-    .map(([id]) => id);
-  const currentLeg = (selectedLeg && reported.includes(selectedLeg) ? selectedLeg : reported[0]) ?? null;
-  const currentRec = currentLeg ? (subject?.sections?.[currentLeg] ?? null) : null;
-  const currentFile = currentRec?.file ?? null;
+  const {
+    reported,
+    current: currentLeg,
+    rec: currentRec,
+    file: currentFile,
+  } = openSection(subject?.sections, selectedLeg);
 
   const report = useAsync(
     () => (currentFile ? getReport(name, currentFile) : Promise.resolve(null)),
@@ -72,7 +73,7 @@ export default function SubjectDetail() {
   );
 
   if (loading) return <div className="page"><Loading what={name} /></div>;
-  if (error || !subject) {
+  if (error || !data || !subject) {
     return (
       <div className="page">
         <Notice tone="error" title={`Could not load ${name}`}>
@@ -96,6 +97,20 @@ export default function SubjectDetail() {
   /** The run in flight, when it is this subject's. See `lib/overview.ts` for why it is an overlay. */
   const live = liveForSubject(status, subject.name);
 
+  /*
+    One verb. There were two here — the queue's and the agent's — and the split asked the
+    operator to decide something that was never theirs to decide: whether an audit starts now
+    or waits is a fact about the line. The head and the empty state carry the same control.
+  */
+  const audit = (
+    <AuditControl
+      subject={subject.name}
+      queued={data.queued}
+      {...(data.queue_position ? { position: data.queue_position } : {})}
+      onChanged={() => reload()}
+    />
+  );
+
   return (
     <div className="page page--wide">
       <div className="panel">
@@ -112,26 +127,13 @@ export default function SubjectDetail() {
             <VersionChip version={subject.subject_version} />
             <div style={{ flex: 1 }} />
             <RiskFigure risk={subject.risk} never={never} />
-            {/* Only when there is something to brief anyone on. A "fix report" button on a
-                compliant app is a button that produces a document saying nothing. */}
-            {fixable ? <FixReportButton open={fixOpen} onToggle={() => setFixOpen((v) => !v)} /> : null}
-            {/* The workshop's verb: author a fix and, once it passes, open a pull request. Only
-                where there is something to fix and the workshop could take it. */}
-            <ProposeControl
-              subject={subject.name}
+            <SubjectActions
+              data={data}
               fixable={fixable}
-              ready={data.workshop_ready}
-              {...(data.workshop ? { active: data.workshop } : {})}
-              onChanged={() => reload()}
-            />
-            {/* One verb. There were two here — the queue's and the agent's — and the split
-                asked the operator to decide something that was never theirs to decide: whether
-                an audit starts now or waits is a fact about the line. */}
-            <AuditControl
-              subject={subject.name}
-              queued={data.queued}
-              {...(data.queue_position ? { position: data.queue_position } : {})}
-              onChanged={() => reload()}
+              fixOpen={fixOpen}
+              onToggleFix={() => setFixOpen((v) => !v)}
+              onChanged={reload}
+              audit={audit}
             />
           </div>
 
@@ -166,10 +168,7 @@ export default function SubjectDetail() {
         cheapest thing on the page to act on: a version to bump needs no argument, where a
         finding needs the report read.
       */}
-      {readingSections([subject]).map((id) => {
-        const reading = readingOf(subject, id);
-        return reading ? <div style={{ marginTop: 14 }} key={id}><ReadingPanel reading={reading} /></div> : null;
-      })}
+      <ReadingPanels subject={subject} />
 
       {/*
         The audit in flight, when it is this one's — the same card Activity draws, off the
@@ -194,25 +193,7 @@ export default function SubjectDetail() {
       <RequirementsPanel rec={currentRec} />
 
       {never ? (
-        <div className="panel" style={{ marginTop: 14 }}>
-          <EmptyState
-            glyph={live ? '◴' : '⬜'}
-            title={live ? 'The first assay of this subject is running' : 'No assay has ever run for this subject'}
-            sub={
-              live
-                ? 'There is nothing to read yet. The report is written when the run finishes, and this page picks it up without a reload.'
-                : 'It is in the registry and nothing more. There is no verdict to disagree with, and no report to read.'
-            }
-            action={
-              <AuditControl
-                subject={subject.name}
-                queued={data.queued}
-                {...(data.queue_position ? { position: data.queue_position } : {})}
-                onChanged={() => reload()}
-              />
-            }
-          />
-        </div>
+        <NeverAssayed live={live !== null} auditControl={audit} />
       ) : (
         <ReportPane
           reported={reported}
@@ -226,6 +207,61 @@ export default function SubjectDetail() {
           bodyRef={paneRef}
         />
       )}
+    </div>
+  );
+}
+
+/** The head's controls: the fix report, the workshop's proposal, and the audit. */
+function SubjectActions({
+  data,
+  fixable,
+  fixOpen,
+  onToggleFix,
+  onChanged,
+  audit,
+}: {
+  data: SubjectDetailData;
+  fixable: boolean;
+  fixOpen: boolean;
+  onToggleFix: () => void;
+  onChanged: () => void;
+  audit: ReactNode;
+}) {
+  return (
+    <>
+      {/* Only when there is something to brief anyone on. A "fix report" button on a
+          compliant app is a button that produces a document saying nothing. */}
+      {fixable ? <FixReportButton open={fixOpen} onToggle={onToggleFix} /> : null}
+      {/* The workshop's verb: author a fix and, once it passes, open a pull request. Only
+          where there is something to fix and the workshop could take it. */}
+      <ProposeControl
+        subject={data.subject.name}
+        fixable={fixable}
+        ready={data.workshop_ready}
+        {...(data.workshop ? { active: data.workshop } : {})}
+        onChanged={() => onChanged()}
+      />
+      {audit}
+    </>
+  );
+}
+
+/** The report pane's place when no assay has ever been written: running now, or never asked for. */
+function NeverAssayed({ live, auditControl }: { live: boolean; auditControl: ReactNode }) {
+  const copy = live
+    ? {
+        glyph: '◴',
+        title: 'The first assay of this subject is running',
+        sub: 'There is nothing to read yet. The report is written when the run finishes, and this page picks it up without a reload.',
+      }
+    : {
+        glyph: '⬜',
+        title: 'No assay has ever run for this subject',
+        sub: 'It is in the registry and nothing more. There is no verdict to disagree with, and no report to read.',
+      };
+  return (
+    <div className="panel" style={{ marginTop: 14 }}>
+      <EmptyState glyph={copy.glyph} title={copy.title} sub={copy.sub} action={auditControl} />
     </div>
   );
 }
