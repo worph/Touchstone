@@ -52,6 +52,9 @@ import {
 } from '../../shared/schedule.js';
 import { openClaim, recordResult, type Outcome } from './record.js';
 
+/** One run a tick decided on. */
+type TickDispatch = NonNullable<TickDecision['dispatches']>[number];
+
 /**
  * Re-key a `state/schedule.json` written before a subject was `<origin>~<name>`.
  *
@@ -1140,9 +1143,47 @@ export class Scheduler {
     const input = await this.buildInput({ now });
     const decision = decide(input);
 
-    // Reclaims and unparks are state changes the decision already made; apply them whether
-    // or not we are armed, because they are bookkeeping about *our own* claims. In dry-run
-    // there are none to apply, which is exactly why this is safe.
+    this.applyReclaims(decision, now);
+    this.logGateTransitions(decision);
+
+    // Requested work runs whether or not the loop is armed, and that is what `armed` has
+    // meant in practice since long before there was a queue: `POST /assays` never consulted
+    // it. The switch stops the loop helping itself — it is not a lock on the agent, and an
+    // operator who disarms mid-incident and then presses Audit is asking for that one audit.
+    // The Automation page has to say so out loud, because "stopped" over a draining queue is
+    // the kind of half-truth that sends somebody looking for a bug in the scheduler.
+    // Read per dispatch below, since one tick may now start a request and a backlog run.
+    // Every run this tick decided on, in queue order. A single-flight scheduler (no lease
+    // registry) decides at most one, so this loop is the old branch run once.
+    for (const d of decision.dispatches ?? []) {
+      // `armed` gates the loop's own *audits* and nothing else: a request is a person asking,
+      // and a background trial is the workshop validating work it already started under its
+      // own switch (`workshop.armed`) — requirements §26.
+      const mayStart = this.armed || d.source !== 'backlog';
+      if (d.action === 'trial' && d.trial) this.startTrial(d, d.trial, decision, input, mayStart);
+      else if (d.action === 'workshop' && d.workshop) this.startWorkshop(d, d.workshop);
+      else if (d.action === 'audit' && d.subject) {
+        this.startAudit(d, d.subject as SubjectKey, decision, input, now, mayStart);
+      }
+    }
+
+    // An idle tick logs nothing: dispatches and bench-gate transitions are logged above, and
+    // "nothing to do" once a tick only buried them in the Activity log. The decision is still
+    // on `lastTick` (GET /schedule) for anyone asking why the loop is quiet.
+
+    this.lastTick = { at: now.toISOString(), state: stateLine(decision), decision };
+    await this.persist();
+    return decision;
+  }
+
+  /**
+   * Apply the reclaims and unparks the decision made.
+   *
+   * They are state changes the decision already made; they apply whether or not we are armed,
+   * because they are bookkeeping about *our own* claims. In dry-run there are none to apply,
+   * which is exactly why this is safe.
+   */
+  private applyReclaims(decision: TickDecision, now: Date): void {
     for (const r of decision.reclaimed) {
       const cell = this.cell(r.subject, r.line);
       if (cell) {
@@ -1175,7 +1216,10 @@ export class Scheduler {
         detail: { subject, line },
       });
     }
+  }
 
+  /** Log where a line's bench gate closed or opened since the last tick. Read before `lastTick` moves. */
+  private logGateTransitions(decision: TickDecision): void {
     // ── the bench gate, as two transitions ───────────────────────────────────────────────
     // On 2026-08-23 a dead pool put nineteen identical `TICK_BENCH_GATED` rows into the log
     // between 12:00 and 13:22 — the "one row per thing" that alerts exist to end, and the rule
@@ -1213,132 +1257,119 @@ export class Scheduler {
         detail: { line, reason: decision.reason, backlog: decision.backlog },
       });
     }
+  }
 
-    // Requested work runs whether or not the loop is armed, and that is what `armed` has
-    // meant in practice since long before there was a queue: `POST /assays` never consulted
-    // it. The switch stops the loop helping itself — it is not a lock on the agent, and an
-    // operator who disarms mid-incident and then presses Audit is asking for that one audit.
-    // The Automation page has to say so out loud, because "stopped" over a draining queue is
-    // the kind of half-truth that sends somebody looking for a bug in the scheduler.
-    // Read per dispatch below, since one tick may now start a request and a backlog run.
-    // Every run this tick decided on, in queue order. A single-flight scheduler (no lease
-    // registry) decides at most one, so this loop is the old branch run once.
-    let started = 0;
-    for (const d of decision.dispatches ?? []) {
-      // `armed` gates the loop's own *audits* and nothing else: a request is a person asking,
-      // and a background trial is the workshop validating work it already started under its
-      // own switch (`workshop.armed`) — requirements §26.
-      const mayStart = this.armed || d.source !== 'backlog';
+  /** Start one queued trial — or, unarmed for it, log that it would have been. */
+  private startTrial(
+    d: TickDispatch,
+    slug: string,
+    decision: TickDecision,
+    input: PolicyInput,
+    mayStart: boolean,
+  ): void {
+    const queued = this.opts.trials?.queued().find((t) => t.slug === slug);
+    this.opts.events.log({
+      level: 'info',
+      code: 'TICK_TRIAL_SELECTED',
+      message: mayStart
+        ? 'The scheduler took the next trial off the queue'
+        : 'The scheduler would have started a trial, but it is not armed',
+      detail: { slug, line: d.line, reason: d.reason, backlog: decision.backlog, dry_run: !mayStart },
+    });
+    if (!mayStart) return;
+    const lease = this.reserve(d.line, this.needsOf(decision, d.line, input), `trial ${slug}`);
+    if (lease === null) return;
+    // No claim, and none is wanted: a trial has no schedule row and must not acquire one.
+    // What stops a second dispatch of it is the trial store's own `began_at`.
+    void Promise.resolve(this.opts.trials?.dispatch(slug, lease)).catch((err) => {
+      this.opts.leases?.release(lease?.id);
+      this.trialDispatchFailed(slug, queued?.subject ?? slug, err);
+    });
+  }
 
-      if (d.action === 'trial' && d.trial) {
-        const slug = d.trial;
-        const queued = this.opts.trials?.queued().find((t) => t.slug === slug);
-        this.opts.events.log({
-          level: 'info',
-          code: 'TICK_TRIAL_SELECTED',
-          message: mayStart
-            ? 'The scheduler took the next trial off the queue'
-            : 'The scheduler would have started a trial, but it is not armed',
-          detail: { slug, line: d.line, reason: d.reason, backlog: decision.backlog, dry_run: !mayStart },
-        });
-        if (!mayStart) continue;
-        const lease = this.reserve(d.line, this.needsOf(decision, d.line, input), `trial ${slug}`);
-        if (lease === null) continue;
-        started += 1;
-        // No claim, and none is wanted: a trial has no schedule row and must not acquire one.
-        // What stops a second dispatch of it is the trial store's own `began_at`.
-        void Promise.resolve(this.opts.trials?.dispatch(slug, lease)).catch((err) => {
-          this.opts.leases?.release(lease?.id);
-          this.trialDispatchFailed(slug, queued?.subject ?? slug, err);
-        });
-        continue;
-      }
+  /**
+   * Start one workshop authoring session.
+   *
+   * No `mayStart`: the workshop offers a slot only when it may be worked — an operator
+   * proposal is a request, and an idle one already required `workshop.armed`.
+   */
+  private startWorkshop(d: TickDispatch, id: string): void {
+    const lease = this.reserve(d.line, { bench: true, browser: true }, `workshop ${d.reason.replace(/^workshop — /, '')}`);
+    if (lease === null) return;
+    this.opts.events.log({
+      level: 'info',
+      code: 'TICK_WORKSHOP_SELECTED',
+      message: 'The scheduler started a workshop authoring session',
+      detail: { proposal: id, line: d.line, reason: d.reason },
+    });
+    void Promise.resolve(this.opts.workshop?.dispatch(id, lease)).catch((err) => {
+      this.opts.leases?.release(lease?.id);
+      void Promise.resolve(this.opts.workshop?.failed?.(id, (err as Error)?.message ?? String(err))).catch(() => {});
+    });
+  }
 
-      if (d.action === 'workshop' && d.workshop) {
-        const id = d.workshop;
-        // No `mayStart`: the workshop offers a slot only when it may be worked — an operator
-        // proposal is a request, and an idle one already required `workshop.armed`.
-        const lease = this.reserve(d.line, { bench: true, browser: true }, `workshop ${d.reason.replace(/^workshop — /, '')}`);
-        if (lease === null) continue;
-        started += 1;
-        this.opts.events.log({
-          level: 'info',
-          code: 'TICK_WORKSHOP_SELECTED',
-          message: 'The scheduler started a workshop authoring session',
-          detail: { proposal: id, line: d.line, reason: d.reason },
-        });
-        void Promise.resolve(this.opts.workshop?.dispatch(id, lease)).catch((err) => {
-          this.opts.leases?.release(lease?.id);
-          void Promise.resolve(this.opts.workshop?.failed?.(id, (err as Error)?.message ?? String(err))).catch(() => {});
-        });
-        continue;
-      }
-
-      if (d.action !== 'audit' || !d.subject) continue;
-      const subject = d.subject as SubjectKey;
-      this.opts.events.log({
-        level: 'info',
-        code: 'TICK_SELECTED',
-        message: mayStart
-          ? 'The scheduler picked the next app to audit'
-          : 'The scheduler would have picked an app, but it is not armed',
+  /** Claim one subject on one line and start its audit — or, unarmed, log that it would have. */
+  private startAudit(
+    d: TickDispatch,
+    subject: SubjectKey,
+    decision: TickDecision,
+    input: PolicyInput,
+    now: Date,
+    mayStart: boolean,
+  ): void {
+    this.opts.events.log({
+      level: 'info',
+      code: 'TICK_SELECTED',
+      message: mayStart
+        ? 'The scheduler picked the next app to audit'
+        : 'The scheduler would have picked an app, but it is not armed',
+      subject,
+      detail: {
         subject,
-        detail: {
-          subject,
-          line: d.line,
-          reason: d.reason,
-          backlog: decision.backlog,
-          try_n: d.try_n ?? 1,
-          dry_run: !mayStart,
-        },
-      });
-      if (!mayStart) continue;
+        line: d.line,
+        reason: d.reason,
+        backlog: decision.backlog,
+        try_n: d.try_n ?? 1,
+        dry_run: !mayStart,
+      },
+    });
+    if (!mayStart) return;
 
-      // Reserved before the claim, so a pair that vanished between the decision and here (a
-      // probe landed in between) costs the subject nothing — no claim was ever opened.
-      const lease = this.reserve(d.line, this.needsOf(decision, d.line, input), subject);
-      if (lease === null) continue;
+    // Reserved before the claim, so a pair that vanished between the decision and here (a
+    // probe landed in between) costs the subject nothing — no claim was ever opened.
+    const lease = this.reserve(d.line, this.needsOf(decision, d.line, input), subject);
+    if (lease === null) return;
 
-      // The line the decision picked. A claim belongs to a platform, not to an app: the
-      // FOSS line auditing FileBrowser must not stop the Yundera line auditing it too.
-      const line = d.line;
-      this.subjects[subject] = openClaim({ now, line, schedule: this.subjects[subject] });
-      const claim = this.subjects[subject]!.lines![line]!.claim!;
-      started += 1;
-      this.opts.events.log({
-        level: 'info',
-        code: 'CLAIM_OPENED',
-        message: 'The scheduler claimed an app and is starting its audit',
+    // The line the decision picked. A claim belongs to a platform, not to an app: the
+    // FOSS line auditing FileBrowser must not stop the Yundera line auditing it too.
+    const line = d.line;
+    this.subjects[subject] = openClaim({ now, line, schedule: this.subjects[subject] });
+    const claim = this.subjects[subject]!.lines![line]!.claim!;
+    this.opts.events.log({
+      level: 'info',
+      code: 'CLAIM_OPENED',
+      message: 'The scheduler claimed an app and is starting its audit',
+      subject,
+      detail: { subject, line, try_n: claim.try_n, since: claim.since },
+    });
+    // Deliberately not awaited. An audit takes half an hour; a tick that waited for it
+    // would hold the timer, and the claim just written is what stops the next tick from
+    // starting it again. The dispatcher reports back through `record()`.
+    void Promise.resolve(
+      this.opts.dispatch?.({
         subject,
-        detail: { subject, line, try_n: claim.try_n, since: claim.since },
-      });
-      // Deliberately not awaited. An audit takes half an hour; a tick that waited for it
-      // would hold the timer, and the claim just written is what stops the next tick from
-      // starting it again. The dispatcher reports back through `record()`.
-      void Promise.resolve(
-        this.opts.dispatch?.({
-          subject,
-          try_n: claim.try_n,
-          // **The scheduler's answer, never a caller's.** This is what makes a scope not a
-          // return of `depth`: nothing outside this line composes it, and `POST /assays`
-          // still takes only a subject.
-          ...(d.sections ? { scope: d.sections } : {}),
-          target: line,
-          ...(lease ? { lease } : {}),
-        }),
-      ).catch((err) => {
-        this.opts.leases?.release(lease?.id);
-        this.dispatchFailed(subject, line, d.sections, err);
-      });
-    }
-
-    // An idle tick logs nothing: dispatches and bench-gate transitions are logged above, and
-    // "nothing to do" once a tick only buried them in the Activity log. The decision is still
-    // on `lastTick` (GET /schedule) for anyone asking why the loop is quiet.
-
-    this.lastTick = { at: now.toISOString(), state: stateLine(decision), decision };
-    await this.persist();
-    return decision;
+        try_n: claim.try_n,
+        // **The scheduler's answer, never a caller's.** This is what makes a scope not a
+        // return of `depth`: nothing outside this line composes it, and `POST /assays`
+        // still takes only a subject.
+        ...(d.sections ? { scope: d.sections } : {}),
+        target: line,
+        ...(lease ? { lease } : {}),
+      }),
+    ).catch((err) => {
+      this.opts.leases?.release(lease?.id);
+      this.dispatchFailed(subject, line, d.sections, err);
+    });
   }
 
   /**

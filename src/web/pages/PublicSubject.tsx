@@ -30,10 +30,11 @@ import { isReading, readingOf, readingSections } from '../lib/reading';
 import RequirementList from '../components/RequirementList';
 import StandardChip, { DelistedChip, VersionChip } from '../components/StandardChip';
 import StatusCell from '../components/StatusCell';
+import { RiskFigure, SubjectRefs } from '../components/SubjectHead';
 import { EmptyState, Loading, Notice } from '../components/Ui';
 import { getPublicFixReport, getPublicSubject } from '../data/client';
 import { useAsync } from '../hooks/useAsync';
-import { dateOnly, num, since } from '../lib/format';
+import { dateOnly, since } from '../lib/format';
 import { hasFixWork } from '../lib/overview';
 import { displayState } from '../lib/status';
 
@@ -79,30 +80,18 @@ export default function PublicSubject() {
             <StandardChip standard={subject.standard} />
             <VersionChip version={subject.subject_version} />
             <div style={{ flex: 1 }} />
-            <div style={{ textAlign: 'right' }}>
-              <div className="num" style={{ fontSize: 18, fontWeight: 600 }}>
-                {never ? '—' : num(subject.risk)}
-              </div>
-              <div className="section-title">risk</div>
-            </div>
+            <RiskFigure risk={subject.risk} never={never} />
           </div>
 
           {refs ? (
-            <div className="subject-refs">
-              <div className="ref-line">{refs.subject_ref ?? '—'}</div>
-              <div className="ref-line">
-                {(refs.images ?? []).map((im) => (
-                  <span className="tag" key={im}>{im}</span>
-                ))}
-                {refs.commit ? <span className="tag">commit {refs.commit}</span> : null}
-                {/* Which revision of the standard judged this. Invariant 9: every assay
-                    records it, and an author is entitled to know they were graded on an older
-                    one. Not a link: there is no protocol page under /public, and a link into
-                    the operator frame is a dead end for somebody with no account. The hash
-                    still prints, so an author can quote the exact revision. */}
-                <span className="tag">{standardLabel(refs)}</span>
-              </div>
-            </div>
+            <SubjectRefs refs={refs}>
+              {/* Which revision of the standard judged this. Invariant 9: every assay
+                  records it, and an author is entitled to know they were graded on an older
+                  one. Not a link: there is no protocol page under /public, and a link into
+                  the operator frame is a dead end for somebody with no account. The hash
+                  still prints, so an author can quote the exact revision. */}
+              <span className="tag">{standardLabel(refs)}</span>
+            </SubjectRefs>
           ) : null}
         </div>
 

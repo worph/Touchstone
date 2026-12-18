@@ -107,9 +107,7 @@ function OneRunCard({ live, showSubject }: { live: LiveRun; showSubject: boolean
   const progress = live.progress;
   const counted = progressLabel(progress);
   const rows = sectionRows(progress);
-  const failure = headlineFailure(progress);
   const sections = live.sections ?? [];
-  const blocked = live.blocked ?? [];
 
   const platform = live.target_label ?? live.target ?? null;
 
@@ -140,31 +138,9 @@ function OneRunCard({ live, showSubject }: { live: LiveRun; showSubject: boolean
           </span>
         </div>
 
-        {/* A skipped section is not a failure: the rest of the audit is running, and the
-            section that could not be attempted is *recorded* blocked — a statement about the
-            environment, not about the app. */}
-        {blocked.length > 0 ? (
-          <div className="run-card__degraded">
-            Not running {blocked.map((b) => b.section).join(', ')} —{' '}
-            {blocked[0]!.reason.replace(/_/g, ' ')}. {blocked.length > 1 ? 'Those sections' : 'That section'}{' '}
-            will be recorded blocked, and no retry budget is spent on {blocked.length > 1 ? 'them' : 'it'}.
-          </div>
-        ) : null}
+        <DegradedNote blocked={live.blocked ?? []} />
 
-        {/* The one thing on the card anyone has to act on, at the weight that deserves. As a
-            clause inside the count it was the smallest word here, and the row itself was one
-            of five in a list. */}
-        {failure ? (
-          <div className="run-card__headline">
-            <span className="run-card__headline-mark" aria-hidden="true">✗</span>
-            <span className="run-card__req mono">{failure.id}</span>
-            {failure.severity && failure.severity !== 'none' ? (
-              <span className="run-card__sev">{failure.severity}</span>
-            ) : null}
-            <span className="spacer" />
-            <span className="run-card__at dim">{since(failure.at)}</span>
-          </div>
-        ) : null}
+        <HeadlineFailure failure={headlineFailure(progress)} />
 
         {/* One row per section, each counted against its own list. A single fraction over
             both is true of neither: `static` is nearly done while `functional` has not
@@ -190,44 +166,100 @@ function OneRunCard({ live, showSubject }: { live: LiveRun; showSubject: boolean
           </div>
         )}
 
-        {progress && progress.recent.length > 0 ? (
-          <ul className="run-card__recent">
-            {progress.recent.map((r) => (
-              <li key={`${r.id}-${r.at}`} data-verdict={r.verdict}>
-                <span className="run-card__at dim num">{since(r.at)}</span>
-                <span className="run-card__req mono">{r.id}</span>
-                <span className="run-card__verdict">{r.verdict}</span>
-                {r.severity && r.severity !== 'none' ? (
-                  <span className="run-card__sev">{r.severity}</span>
-                ) : null}
-                {/* Only when there is more than one section to belong to. */}
-                {sections.length > 1 && r.section ? (
-                  <span className="run-card__owner dim">{r.section}</span>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        <RecentFeed recent={progress?.recent ?? []} multiSection={sections.length > 1} />
 
-        {/* Where it is running. Last, and in one line: it is only interesting when something
-            looks wrong, and between the progress and the feed it split the two things that
-            are actually moving. Hostnames, because the rest of a URL is noise — the whole of
-            it is on the title. */}
         {/* What it is looking at, and the bench it is looking at it on. Placed after the
             requirement feed because that is the answer most of the time — this is for the
             minutes where the feed stops moving and you want to know whether it is stuck. */}
         <BrowserView benchHost={live.bench ?? null} browser={live.browser_name ?? null} />
 
-        <div className="run-card__where">
-          started <span className="num">{stamp(live.started_at)}</span>
-          {live.bench ? (
-            <> · bench <span className="mono" title={live.bench}>{shortUrl(live.bench)}</span></>
-          ) : null}
-          {live.browser ? (
-            <> · browser <span className="mono" title={live.browser}>{shortUrl(live.browser)}</span></>
-          ) : null}
-        </div>
+        <RunWhere live={live} />
       </div>
+  );
+}
+
+/**
+ * The sections this run is not attempting.
+ *
+ * A skipped section is not a failure: the rest of the audit is running, and the section that
+ * could not be attempted is *recorded* blocked — a statement about the environment, not about
+ * the app.
+ */
+function DegradedNote({ blocked }: { blocked: NonNullable<LiveRun['blocked']> }) {
+  if (blocked.length === 0) return null;
+  return (
+    <div className="run-card__degraded">
+      Not running {blocked.map((b) => b.section).join(', ')} —{' '}
+      {blocked[0]!.reason.replace(/_/g, ' ')}. {blocked.length > 1 ? 'Those sections' : 'That section'}{' '}
+      will be recorded blocked, and no retry budget is spent on {blocked.length > 1 ? 'them' : 'it'}.
+    </div>
+  );
+}
+
+/**
+ * The one thing on the card anyone has to act on, at the weight that deserves. As a clause
+ * inside the count it was the smallest word here, and the row itself was one of five in a list.
+ */
+function HeadlineFailure({ failure }: { failure: ReturnType<typeof headlineFailure> }) {
+  if (!failure) return null;
+  return (
+    <div className="run-card__headline">
+      <span className="run-card__headline-mark" aria-hidden="true">✗</span>
+      <span className="run-card__req mono">{failure.id}</span>
+      {failure.severity && failure.severity !== 'none' ? (
+        <span className="run-card__sev">{failure.severity}</span>
+      ) : null}
+      <span className="spacer" />
+      <span className="run-card__at dim">{since(failure.at)}</span>
+    </div>
+  );
+}
+
+/** The feed of what has settled, newest first. */
+function RecentFeed({
+  recent,
+  multiSection,
+}: {
+  recent: NonNullable<LiveRun['progress']>['recent'];
+  /** Name each row's section only when there is more than one section to belong to. */
+  multiSection: boolean;
+}) {
+  if (recent.length === 0) return null;
+  return (
+    <ul className="run-card__recent">
+      {recent.map((r) => (
+        <li key={`${r.id}-${r.at}`} data-verdict={r.verdict}>
+          <span className="run-card__at dim num">{since(r.at)}</span>
+          <span className="run-card__req mono">{r.id}</span>
+          <span className="run-card__verdict">{r.verdict}</span>
+          {r.severity && r.severity !== 'none' ? (
+            <span className="run-card__sev">{r.severity}</span>
+          ) : null}
+          {multiSection && r.section ? (
+            <span className="run-card__owner dim">{r.section}</span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Where it is running. Last, and in one line: it is only interesting when something looks
+ * wrong, and between the progress and the feed it split the two things that are actually
+ * moving. Hostnames, because the rest of a URL is noise — the whole of it is on the title.
+ */
+function RunWhere({ live }: { live: LiveRun }) {
+  return (
+    <div className="run-card__where">
+      started <span className="num">{stamp(live.started_at)}</span>
+      {live.bench ? (
+        <> · bench <span className="mono" title={live.bench}>{shortUrl(live.bench)}</span></>
+      ) : null}
+      {live.browser ? (
+        <> · browser <span className="mono" title={live.browser}>{shortUrl(live.browser)}</span></>
+      ) : null}
+    </div>
   );
 }
 

@@ -23,7 +23,7 @@ import RunCard from '../components/RunCard';
 import StandardChip, { DelistedChip, VersionChip } from '../components/StandardChip';
 import { ReadingPanel } from '../components/Reading';
 import { readingOf, readingSections } from '../lib/reading';
-import { num } from '../lib/format';
+import { RiskFigure, SubjectRefs } from '../components/SubjectHead';
 import { hasFixWork } from '../lib/overview';
 import { useRunStatus } from '../data/runStatus';
 import { liveForSubject } from '../lib/run';
@@ -111,12 +111,7 @@ export default function SubjectDetail() {
             <StandardChip standard={subject.standard} />
             <VersionChip version={subject.subject_version} />
             <div style={{ flex: 1 }} />
-            <div style={{ textAlign: 'right' }}>
-              <div className="num" style={{ fontSize: 18, fontWeight: 600 }}>
-                {never ? '—' : num(subject.risk)}
-              </div>
-              <div className="section-title">risk</div>
-            </div>
+            <RiskFigure risk={subject.risk} never={never} />
             {/* Only when there is something to brief anyone on. A "fix report" button on a
                 compliant app is a button that produces a document saying nothing. */}
             {fixable ? <FixReportButton open={fixOpen} onToggle={() => setFixOpen((v) => !v)} /> : null}
@@ -141,19 +136,12 @@ export default function SubjectDetail() {
           </div>
 
           {refs ? (
-            <div className="subject-refs">
-              <div className="ref-line">{refs.subject_ref ?? '—'}</div>
-              <div className="ref-line">
-                {(refs.images ?? []).map((im) => (
-                  <span className="tag" key={im}>{im}</span>
-                ))}
-                {refs.commit ? <span className="tag">commit {refs.commit}</span> : null}
-                {/* The revision that judged this, and — because it is a hash rather than a
-                    number — a way to go and read exactly those bytes. That dereference is the
-                    whole point of the protocol history. */}
-                <StandardTag meta={refs} section={refs.section} />
-              </div>
-            </div>
+            <SubjectRefs refs={refs}>
+              {/* The revision that judged this, and — because it is a hash rather than a
+                  number — a way to go and read exactly those bytes. That dereference is the
+                  whole point of the protocol history. */}
+              <StandardTag meta={refs} section={refs.section} />
+            </SubjectRefs>
           ) : null}
         </div>
 

@@ -373,6 +373,159 @@ function sectionRan(
   };
 }
 
+/** What `sectionRan` concluded about one section. */
+type SectionStatus = ReturnType<typeof sectionRan>;
+
+/** What every section of one run shares. */
+interface RunContext {
+  subject: string;
+  declared: DeclaredResult;
+  tier: Severity;
+  sections: AssaySection[];
+  primary: AssaySection | undefined;
+  /** Every requirement the run recorded, whichever section it belongs to. */
+  recorded: RecordedRequirement[];
+  /** Whether the primary is itself the section that could not be measured. */
+  erroredHere: boolean;
+  common: Record<string, unknown>;
+  benchFields: Record<string, unknown>;
+}
+
+/** One section of the run as it was read: what it recorded, and whether it ran. */
+interface SectionReading {
+  section: AssaySection;
+  isPrimary: boolean;
+  status: SectionStatus;
+  /** The requirements this section recorded. */
+  mine: RecordedRequirement[];
+  phases: RecordedPhase[];
+  narrative: string | null;
+}
+
+/**
+ * Which capabilities each section declared, so the bench fields can be stamped on the sections
+ * that actually used one. They used to ride `common` onto every section of the run, which was
+ * harmless while a run had one bench and nothing claimed a platform — and is misleading the
+ * moment a record says which platform it is about.
+ */
+function usedBench(section: AssaySection): boolean {
+  return (section.requires ?? []).includes('bench');
+}
+
+/**
+ * The verdict one section states: the agent's on the primary, scoped by `scopeVerdict`; the
+ * section's own outcome on a later one; none on a section that never ran.
+ */
+function sectionVerdict(
+  status: SectionStatus,
+  isPrimary: boolean,
+  failedHere: boolean,
+  declared: DeclaredResult,
+  tier: Severity,
+  erroredHere: boolean,
+): Verdict | null {
+  if (!status.ran) return null;
+  if (isPrimary) return scopeVerdict(declared.verdict as Verdict, tier, erroredHere);
+  // A failure is a statement about the app and outranks a measurement that was never taken;
+  // `errored` then says the section ran but part of it is missing, which is the honest word
+  // for a live section whose browser died under it. It used to read `compliant` here, so the
+  // run that errored static for a wedged sidecar recorded the *functional* section — the one
+  // holding the errored phase — as compliant. The two sections had swapped verdicts.
+  if (failedHere) return 'non-compliant';
+  return status.errored ? 'errored' : 'compliant';
+}
+
+/**
+ * Where the run's one score lives, said from both sides: a later section names the primary
+ * that carries it, and the primary names every section it covers.
+ */
+function combinedScoreFields(run: RunContext, isPrimary: boolean) {
+  if (!isPrimary) return run.primary ? { combined_score_on: run.primary.id } : {};
+  // The other half of `combined_score_on`, and the reason it exists: on the primary,
+  // `risk_score` covers the whole run while the `coverage` block further down covers only
+  // this section's own items. Two different scopes, one document, and until this field they
+  // looked like an arithmetic error — a reader comparing `risk_score: 30` against
+  // `coverage.risk: 20` had nothing on the record telling them the missing 10 was the
+  // functional section's, counted here by design.
+  return run.sections.length > 1 ? { combined_score_of: run.sections.map((s) => s.id) } : {};
+}
+
+/** What the section recorded as it went: its own items with their coverage, and its phases. */
+function evidenceFields(mine: RecordedRequirement[], phases: RecordedPhase[]) {
+  return {
+    ...(mine.length > 0 ? { coverage: coverageOf(mine), requirements: mine } : {}),
+    ...(phases.length > 0 ? { phases } : {}),
+  };
+}
+
+/**
+ * The declared score and the sum of the declared items should agree. When they do not, the
+ * agent's arithmetic and its item list came apart — worth recording, not smoothing. Checked
+ * against the whole run's items, which is what it was declared for.
+ *
+ * What gets recorded is the **computed** number. The declared one is already on the record as
+ * `risk_score` — invariant 1 keeps it authoritative — so writing it a second time under a
+ * second name (which is what this did until 2026-08-23) emitted two identical values and left
+ * the disagreement invisible, in the one field whose entire purpose was to make it visible.
+ */
+function computedRiskField(recorded: RecordedRequirement[], declaredRisk: number): { risk_score_computed?: number } {
+  if (recorded.length === 0) return {};
+  const computed = coverageOf(recorded).risk;
+  return computed === declaredRisk ? {} : { risk_score_computed: computed };
+}
+
+/** The bench, its build and the browser a run used — stamped only on the sections that needed a bench. */
+function benchFieldsOf(input: AgentAssayInput): Record<string, unknown> {
+  return {
+    ...(input.benchHost ? { bench_host: input.benchHost } : {}),
+    ...(input.benchBuild ? { bench_build: input.benchBuild } : {}),
+    ...(input.browserEndpoint ? { browser: input.browserEndpoint } : {}),
+  };
+}
+
+/** What every section of the run records alike: where the subject came from, when, and by whom. */
+function commonFields(input: AgentAssayInput): Record<string, unknown> {
+  return {
+    ...(input.origin ? { origin: input.origin } : {}),
+    subject_ref: input.subjectRef ?? `Yundera/AppStore@main:Apps/${input.subject}`,
+    ...(input.subjectSha ? { subject_sha: input.subjectSha } : {}),
+    started_at: input.startedAt,
+    finished_at: input.finishedAt,
+    ...(input.kbSha256 ? { kb_sha256: input.kbSha256 } : {}),
+    produced_by: 'touchstone-runner',
+  };
+}
+
+/** One section's record. Key order is the file's, so the spreads stay in this order. */
+function sectionMeta(run: RunContext, here: SectionReading): AssayMeta {
+  const { section, isPrimary, status, mine, phases, narrative } = here;
+  const blockedDetail = status.ran || !narrative ? null : blockedReasonDetail(narrative);
+  const failedHere = status.failed || mine.some((r) => r.verdict === 'fail');
+  return {
+    subject: run.subject,
+    section: section.id,
+    standard: section.standard.name,
+    standard_sha256: section.standard.sha256,
+    status: status.ran ? 'done' : 'blocked',
+    verdict: sectionVerdict(status, isPrimary, failedHere, run.declared, run.tier, run.erroredHere),
+    // The headline scores the audit as a whole, so it lands on one section. Attributing
+    // it to each would multiply the store's risk by the number of sections.
+    top_severity: isPrimary ? run.tier : 'none',
+    risk_score: isPrimary ? run.declared.risk_score : 0,
+    blocked_reason: status.ran ? null : 'bench_unavailable',
+    ...combinedScoreFields(run, isPrimary),
+    ...(blockedDetail ? { blocked_detail: blockedDetail } : {}),
+    ...run.common,
+    ...(usedBench(section) ? run.benchFields : {}),
+    // **After `...common`, deliberately.** That spread lands last, so a key written earlier
+    // in this literal is silently overwritten by it — and `target` is per section, not per
+    // run: one run can carry a target-scoped section and a target-less one together.
+    ...(section.target ? { target: section.target } : {}),
+    ...evidenceFields(mine, phases),
+    ...(isPrimary ? computedRiskField(run.recorded, run.declared.risk_score) : {}),
+  } as unknown as AssayMeta;
+}
+
 /**
  * Build the assay files for one completed run: one per section that ran, plus one per section
  * that could not be attempted.
@@ -388,7 +541,6 @@ export function assaysFromAgentReport(input: AgentAssayInput): { meta: AssayMeta
     declared.report_markdown,
     sections.map((s) => ({ id: s.id, headings: s.headings })),
   );
-  const tier = TIERS[String(declared.severity).toLowerCase()] ?? 'none';
   const primary = sections[0];
   const recorded = input.requirements ?? [];
   const recordedPhases = input.phases ?? [];
@@ -398,134 +550,59 @@ export function assaysFromAgentReport(input: AgentAssayInput): { meta: AssayMeta
     (input.benchHost ? ` against ${input.benchHost}` : '') +
     `.\n> The report covers the whole audit; the {leg} section is reproduced below verbatim.\n`;
 
-  // Which capabilities each section declared, so the bench fields can be stamped on the
-  // sections that actually used one. They used to ride `common` onto every section of the run,
-  // which was harmless while a run had one bench and nothing claimed a platform — and is
-  // misleading the moment a record says which platform it is about.
-  const usedBench = (section: AssaySection): boolean => (section.requires ?? []).includes('bench');
-  const benchFields = {
-    ...(input.benchHost ? { bench_host: input.benchHost } : {}),
-    ...(input.benchBuild ? { bench_build: input.benchBuild } : {}),
-    ...(input.browserEndpoint ? { browser: input.browserEndpoint } : {}),
-  };
-  const common = {
-    ...(input.origin ? { origin: input.origin } : {}),
-    subject_ref: input.subjectRef ?? `Yundera/AppStore@main:Apps/${subject}`,
-    ...(input.subjectSha ? { subject_sha: input.subjectSha } : {}),
-    started_at: input.startedAt,
-    finished_at: input.finishedAt,
-    ...(input.kbSha256 ? { kb_sha256: input.kbSha256 } : {}),
-    produced_by: 'touchstone-runner',
-  };
-
-  /** Requirements belong to their own section; anything unattributed falls to the first. */
+  /** Requirements and phases belong to their own section; anything unattributed falls to the first. */
   const mineOf = (section: AssaySection): RecordedRequirement[] =>
     recorded.filter((r) => (r.section ?? primary?.id) === section.id);
+  const phasesOf = (section: AssaySection): RecordedPhase[] =>
+    recordedPhases.filter((p) => (p.section ?? primary?.id) === section.id);
 
-  const out: { meta: AssayMeta; body: string }[] = [];
-  const state = new Map<string, { ran: boolean; failed: boolean; errored: boolean }>();
-
-  for (const section of sections) {
+  const readings: SectionReading[] = sections.map((section, i) => {
     const narrative = shape.sections[section.id]?.text ?? null;
-    const phases = recordedPhases.filter((p) => (p.section ?? primary?.id) === section.id);
-    const status = sectionRan(section, phases, narrative, mineOf(section).length);
-    state.set(section.id, status);
-  }
+    const phases = phasesOf(section);
+    const mine = mineOf(section);
+    const status = sectionRan(section, phases, narrative, mine.length);
+    return { section, isPrimary: i === 0, status, mine, phases, narrative };
+  });
 
   // Whether the *primary* is itself the section that could not be measured, which is what
   // scopes an `errored` headline. An audit reads errored when a mandatory phase could not
   // run; that phase belongs to exactly one section, and the headline is only a statement
   // about the primary when the primary is that section. Everywhere else the primary stands
-  // on its own tier and the section that really errored carries the word — see the
-  // non-primary branch below.
+  // on its own tier and the section that really errored carries the word — see
+  // `sectionVerdict`.
   //
   // Reading only the primary's own status is the point. The predicate used to be "did every
   // other section run", which conflated two different worlds: a functional section that never
   // started (browser missing → recorded blocked, static rescued) and one that started and
   // came back with a hole in it (browser wedged mid-run → static wrongly errored). Both are
   // infra, and neither is a statement about the checklist.
-  const erroredHere = Boolean(primary && state.get(primary.id)?.errored);
+  const erroredHere = Boolean(readings[0]?.status.errored);
 
-  for (const [i, section] of sections.entries()) {
-    const isPrimary = i === 0;
-    const status = state.get(section.id) ?? { ran: true, failed: false, errored: false };
-    const mine = mineOf(section);
-    const coverage = mine.length > 0 ? coverageOf(mine) : null;
-    const phases = recordedPhases.filter((p) => (p.section ?? primary?.id) === section.id);
-    const narrative = shape.sections[section.id]?.text ?? null;
-    const blockedDetail = status.ran || !narrative ? null : blockedReasonDetail(narrative);
-    const failedHere = status.failed || mine.some((r) => r.verdict === 'fail');
+  const run: RunContext = {
+    subject,
+    declared,
+    tier: TIERS[String(declared.severity).toLowerCase()] ?? 'none',
+    sections,
+    primary,
+    recorded,
+    erroredHere,
+    benchFields: benchFieldsOf(input),
+    common: commonFields(input),
+  };
 
-    out.push({
-      meta: {
-        subject,
-        section: section.id,
-        standard: section.standard.name,
-        standard_sha256: section.standard.sha256,
-        status: status.ran ? 'done' : 'blocked',
-        verdict: status.ran
-          ? isPrimary
-            ? scopeVerdict(declared.verdict as Verdict, tier, erroredHere)
-            : // A failure is a statement about the app and outranks a measurement that was
-              // never taken; `errored` then says the section ran but part of it is missing,
-              // which is the honest word for a live section whose browser died under it. It
-              // used to read `compliant` here, so the run that errored static for a wedged
-              // sidecar recorded the *functional* section — the one holding the errored
-              // phase — as compliant. The two sections had swapped verdicts.
-              failedHere
-              ? 'non-compliant'
-              : status.errored
-                ? 'errored'
-                : 'compliant'
-          : null,
-        // The headline scores the audit as a whole, so it lands on one section. Attributing
-        // it to each would multiply the store's risk by the number of sections.
-        top_severity: isPrimary ? tier : 'none',
-        risk_score: isPrimary ? declared.risk_score : 0,
-        blocked_reason: status.ran ? null : 'bench_unavailable',
-        ...(isPrimary || !primary ? {} : { combined_score_on: primary.id }),
-        // The other half of `combined_score_on`, and the reason it exists: on the primary,
-        // `risk_score` covers the whole run while the `coverage` block a few lines down
-        // covers only this section's own items. Two different scopes, one document, and
-        // until this field they looked like an arithmetic error — a reader comparing
-        // `risk_score: 30` against `coverage.risk: 20` had nothing on the record telling
-        // them the missing 10 was the functional section's, counted here by design.
-        ...(isPrimary && sections.length > 1 ? { combined_score_of: sections.map((s) => s.id) } : {}),
-        ...(status.ran || !blockedDetail ? {} : { blocked_detail: blockedDetail }),
-        ...common,
-        ...(usedBench(section) ? benchFields : {}),
-        // **After `...common`, deliberately.** That spread lands last, so a key written earlier
-        // in this literal is silently overwritten by it — and `target` is per section, not per
-        // run: one run can carry a target-scoped section and a target-less one together.
-        ...(section.target ? { target: section.target } : {}),
-        ...(coverage ? { coverage } : {}),
-        ...(mine.length > 0 ? { requirements: mine } : {}),
-        ...(phases.length > 0 ? { phases } : {}),
-        // The declared score and the sum of the declared items should agree. When they do
-        // not, the agent's arithmetic and its item list came apart — worth recording, not
-        // smoothing. Checked against the whole run's items, which is what it was declared for.
-        //
-        // What gets recorded is the **computed** number. The declared one is already on this
-        // record as `risk_score` — invariant 1 keeps it authoritative — so writing it a second
-        // time under a second name (which is what this did until 2026-08-23) emitted two
-        // identical values and left the disagreement invisible, in the one field whose entire
-        // purpose was to make it visible.
-        ...(isPrimary && recorded.length > 0 && coverageOf(recorded).risk !== declared.risk_score
-          ? { risk_score_computed: coverageOf(recorded).risk }
-          : {}),
-      } as unknown as AssayMeta,
-      body: composeBody(
-        subject,
-        section.id,
-        shape,
-        null,
-        declared.report_markdown,
-        provenance.replace('{leg}', section.id),
-        section.name,
-        repoOf(input.subjectRef),
-      ),
-    });
-  }
+  const out: { meta: AssayMeta; body: string }[] = readings.map((here) => ({
+    meta: sectionMeta(run, here),
+    body: composeBody(
+      subject,
+      here.section.id,
+      shape,
+      null,
+      declared.report_markdown,
+      provenance.replace('{leg}', here.section.id),
+      here.section.name,
+      repoOf(input.subjectRef),
+    ),
+  }));
 
   for (const skipped of input.blocked ?? []) {
     out.push(
