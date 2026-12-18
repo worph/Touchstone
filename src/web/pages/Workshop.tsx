@@ -145,6 +145,139 @@ function PushedChip({ p }: { p: ProposalSummary | ProposalDetail['proposal'] }) 
   );
 }
 
+/** The intro: where a proposal goes, and what has to happen before it moves a verdict. */
+function DeliveryLede({ v }: { v: WorkshopView }) {
+  return (
+    <p className="dim" style={{ marginTop: -6 }}>
+      Proposals Touchstone authors against a bench, validates on every platform and submits to{' '}
+      <strong>{v.origin}</strong>{' '}
+      {v.delivery.mode === 'push' ? (
+        <>
+          by pushing to <code>{v.delivery.branch}</code> — at most {v.prs_per_day} a day, with nobody reviewing.
+          Nothing here moves a verdict until the next audit of what was pushed.
+        </>
+      ) : (
+        <>
+          as pull requests — at most {v.prs_per_day} a day, never merged by itself. Nothing here moves a verdict until a
+          person merges.
+        </>
+      )}
+    </p>
+  );
+}
+
+/** Beside the GitHub account: the first thing in the way, or else what the token lets the workshop do. */
+function githubNote(v: WorkshopView): string {
+  const problems = v.github.problems.join('; ');
+  if (problems) return problems;
+  if (v.github.label === false) return 'the "touchstone" label is missing — create it once by hand';
+  if (v.github.state === 'unconfigured') return 'no token yet';
+  return v.delivery.mode === 'push' ? `can push to ${v.delivery.branch}` : 'can push touchstone/… branches and open pull requests';
+}
+
+function GitHubRow({ v }: { v: WorkshopView }) {
+  const { state } = v.github;
+  return (
+    <div className="env-row" data-status={state === 'ok' ? 'healthy' : state === 'unconfigured' ? 'unconfigured' : 'unreachable'}>
+      <span className="env-name">GitHub</span>
+      <span className="env-status">{state === 'ok' ? `as ${v.github.login}` : state === 'unconfigured' ? 'no token' : state}</span>
+      <span className="env-note">
+        {v.github.repo ? `${v.github.repo} · ` : ''}
+        {githubNote(v)}
+        {' · '}
+        <Link to="/settings/workshop">{state === 'ok' ? 'token in Settings' : 'set it in Settings'}</Link>
+      </span>
+    </div>
+  );
+}
+
+/** How the workshop is set up and what it is doing: one row per switch, each with its own verb. */
+function StatePanel({ v, onAct }: { v: WorkshopView; onAct: (w: () => Promise<unknown>) => Promise<void> }) {
+  return (
+    <section className="act-section">
+      <h2 className="act-h">State</h2>
+      <div className="env">
+        <GitHubRow v={v} />
+        <div className="env-row" data-status="unconfigured">
+          <span className="env-name">Delivers</span>
+          <span className="env-status">{v.delivery.mode === 'push' ? `push to ${v.delivery.branch}` : 'pull request'}</span>
+          <span className="env-note">
+            {v.delivery.mode === 'push'
+              ? 'Fast-forward only, inside the app\'s directory only, and nobody reviews it — Revert is on every push.'
+              : 'A touchstone/… branch and a labelled pull request that a person merges.'}{' '}
+            Set by <code>workshop.delivery</code> in config.yaml.
+          </span>
+        </div>
+        <div className="env-row" data-status={v.armed ? 'healthy' : 'unconfigured'}>
+          <span className="env-name">Picks work</span>
+          <span className="env-status">{v.armed ? 'armed' : 'off'}</span>
+          <span className="env-note ctl-row" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span>
+              {v.armed
+                ? 'Picks its own work when the queue is quiet.'
+                : 'Only what a person proposes is authored.'}
+            </span>
+            <button className="btn btn--sm" type="button" onClick={() => void onAct(() => armWorkshop(!v.armed))}>
+              {v.armed ? 'Disarm' : 'Arm'}
+            </button>
+          </span>
+        </div>
+        <div className="env-row" data-status={v.auto_submit ? 'healthy' : 'unconfigured'}>
+          <span className="env-name">Submits</span>
+          <span className="env-status">{v.auto_submit ? 'automatically' : 'on approval'}</span>
+          <span className="env-note ctl-row" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span>
+              {v.auto_submit
+                ? 'A proposal that passes validation is submitted by itself, within the quota.'
+                : 'A person presses the button on every ready proposal.'}
+            </span>
+            <button
+              className="btn btn--sm"
+              type="button"
+              onClick={() => void onAct(() => setControl('workshop.auto_submit', !v.auto_submit))}
+            >
+              {v.auto_submit ? 'Require approval' : 'Submit automatically'}
+            </button>
+          </span>
+        </div>
+        <div className="env-row" data-status={v.quota.allowed ? 'healthy' : 'unconfigured'}>
+          <span className="env-name">Quota</span>
+          <span className="env-status">
+            {v.quota.opened_last_24h} of {v.prs_per_day} today
+          </span>
+          <span className="env-note">
+            {v.prs_per_day === 0
+              ? 'Dry run: proposals are built and validated but never opened.'
+              : v.quota.allowed
+                ? 'A slot is free.'
+                : `Next slot ${until(v.quota.next_slot_at)}.`}
+            {' · '}
+            <Link to="/settings/workshop">change in Settings</Link>
+          </span>
+        </div>
+        {v.live ? (
+          <div className="env-row auto-row" data-state="running">
+            <span className="env-name">Now</span>
+            <span className="env-status">
+              <Link to={`/workshop/${v.live.id}`}>
+                {KIND_WORD[v.live.kind]} {v.live.app}
+              </Link>
+            </span>
+            <span className="env-note">round {v.live.round} · started {since(v.live.started_at)}</span>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** The number on a list tab: what can be picked, what is wished for, what is finished. */
+function tabCount(tab: ListTab, v: WorkshopView, done: ProposalSummary[]): number {
+  if (tab === 'candidates') return v.candidates.filter((c) => c.eligible).length;
+  if (tab === 'wishlist') return v.wishlist.length;
+  return done.length;
+}
+
 export default function Workshop() {
   const { id } = useParams<{ id: string }>();
   const [params, setParams] = useSearchParams();
@@ -182,21 +315,7 @@ export default function Workshop() {
   return (
     <div className="page page--wide">
       <h1>Workshop</h1>
-      <p className="dim" style={{ marginTop: -6 }}>
-        Proposals Touchstone authors against a bench, validates on every platform and submits to{' '}
-        <strong>{v.origin}</strong>{' '}
-        {v.delivery.mode === 'push' ? (
-          <>
-            by pushing to <code>{v.delivery.branch}</code> — at most {v.prs_per_day} a day, with nobody reviewing.
-            Nothing here moves a verdict until the next audit of what was pushed.
-          </>
-        ) : (
-          <>
-            as pull requests — at most {v.prs_per_day} a day, never merged by itself. Nothing here moves a verdict until a
-            person merges.
-          </>
-        )}
-      </p>
+      <DeliveryLede v={v} />
 
       {!v.configured ? (
         <Notice tone="warn" title="The workshop is not configured">
@@ -213,105 +332,14 @@ export default function Workshop() {
 
       {id ? <ProposalPanel id={id} onAct={act} quota={v.quota} delivery={v.delivery} /> : null}
 
-      <section className="act-section">
-        <h2 className="act-h">State</h2>
-        <div className="env">
-          <div className="env-row" data-status={v.github.state === 'ok' ? 'healthy' : v.github.state === 'unconfigured' ? 'unconfigured' : 'unreachable'}>
-            <span className="env-name">GitHub</span>
-            <span className="env-status">
-              {v.github.state === 'ok' ? `as ${v.github.login}` : v.github.state === 'unconfigured' ? 'no token' : v.github.state}
-            </span>
-            <span className="env-note">
-              {v.github.repo ? `${v.github.repo} · ` : ''}
-              {v.github.problems.join('; ') ||
-                (v.github.label === false
-                  ? 'the "touchstone" label is missing — create it once by hand'
-                  : v.github.state === 'unconfigured'
-                    ? 'no token yet'
-                    : v.delivery.mode === 'push'
-                      ? `can push to ${v.delivery.branch}`
-                      : 'can push touchstone/… branches and open pull requests')}
-              {' · '}
-              <Link to="/settings/workshop">{v.github.state === 'ok' ? 'token in Settings' : 'set it in Settings'}</Link>
-            </span>
-          </div>
-          <div className="env-row" data-status="unconfigured">
-            <span className="env-name">Delivers</span>
-            <span className="env-status">{v.delivery.mode === 'push' ? `push to ${v.delivery.branch}` : 'pull request'}</span>
-            <span className="env-note">
-              {v.delivery.mode === 'push'
-                ? 'Fast-forward only, inside the app\'s directory only, and nobody reviews it — Revert is on every push.'
-                : 'A touchstone/… branch and a labelled pull request that a person merges.'}{' '}
-              Set by <code>workshop.delivery</code> in config.yaml.
-            </span>
-          </div>
-          <div className="env-row" data-status={v.armed ? 'healthy' : 'unconfigured'}>
-            <span className="env-name">Picks work</span>
-            <span className="env-status">{v.armed ? 'armed' : 'off'}</span>
-            <span className="env-note ctl-row" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <span>
-                {v.armed
-                  ? 'Picks its own work when the queue is quiet.'
-                  : 'Only what a person proposes is authored.'}
-              </span>
-              <button className="btn btn--sm" type="button" onClick={() => void act(() => armWorkshop(!v.armed))}>
-                {v.armed ? 'Disarm' : 'Arm'}
-              </button>
-            </span>
-          </div>
-          <div className="env-row" data-status={v.auto_submit ? 'healthy' : 'unconfigured'}>
-            <span className="env-name">Submits</span>
-            <span className="env-status">{v.auto_submit ? 'automatically' : 'on approval'}</span>
-            <span className="env-note ctl-row" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <span>
-                {v.auto_submit
-                  ? 'A proposal that passes validation is submitted by itself, within the quota.'
-                  : 'A person presses the button on every ready proposal.'}
-              </span>
-              <button
-                className="btn btn--sm"
-                type="button"
-                onClick={() => void act(() => setControl('workshop.auto_submit', !v.auto_submit))}
-              >
-                {v.auto_submit ? 'Require approval' : 'Submit automatically'}
-              </button>
-            </span>
-          </div>
-          <div className="env-row" data-status={v.quota.allowed ? 'healthy' : 'unconfigured'}>
-            <span className="env-name">Quota</span>
-            <span className="env-status">
-              {v.quota.opened_last_24h} of {v.prs_per_day} today
-            </span>
-            <span className="env-note">
-              {v.prs_per_day === 0
-                ? 'Dry run: proposals are built and validated but never opened.'
-                : v.quota.allowed
-                  ? 'A slot is free.'
-                  : `Next slot ${until(v.quota.next_slot_at)}.`}
-              {' · '}
-              <Link to="/settings/workshop">change in Settings</Link>
-            </span>
-          </div>
-          {v.live ? (
-            <div className="env-row auto-row" data-state="running">
-              <span className="env-name">Now</span>
-              <span className="env-status">
-                <Link to={`/workshop/${v.live.id}`}>
-                  {KIND_WORD[v.live.kind]} {v.live.app}
-                </Link>
-              </span>
-              <span className="env-note">round {v.live.round} · started {since(v.live.started_at)}</span>
-            </div>
-          ) : null}
-        </div>
-      </section>
+      <StatePanel v={v} onAct={act} />
 
       <section className="act-section">
         <h2 className="act-h">
           In flight <span className="act-count">{live.length}</span>
         </h2>
         {live.length === 0 ? (
-          <div className="act-quiet">Nothing is being worked on. Press <strong>Propose</strong> on a candidate below, or on an app's page.</div>
+          <div className="act-quiet">Nothing is being worked on. Press <strong>Propose</strong> on a candidate below, or on an app&apos;s page.</div>
         ) : (
           <ProposalTable rows={live} onAct={act} quotaAllowed={v.quota.allowed} delivery={v.delivery} />
         )}
@@ -337,50 +365,57 @@ export default function Workshop() {
               )
             }
           >
-            {t.label}{' '}
-            <span className="act-count">
-              {t.id === 'candidates'
-                ? v.candidates.filter((c) => c.eligible).length
-                : t.id === 'wishlist'
-                  ? v.wishlist.length
-                  : done.length}
-            </span>
+            {t.label} <span className="act-count">{tabCount(t.id, v, done)}</span>
           </button>
         ))}
       </div>
 
-      {tab === 'candidates' ? (
-      <section className="act-section">
-        {v.candidates.length === 0 ? (
-          <div className="act-quiet">Nothing to fix, update or add — or the workshop is not configured.</div>
-        ) : (
-          <div className="env">
-            {v.candidates.slice(0, 40).map((c) => (
-              <CandidateLine key={c.task_key} c={c} onAct={act} />
-            ))}
-          </div>
-        )}
-        {v.open_pr_apps === null && v.configured ? (
-          <div className="backlog-note">
-            <span aria-hidden="true">▨</span>
-            <span>Open pull requests could not be read, so nothing is picked automatically until they can.</span>
-          </div>
-        ) : null}
-      </section>
-      ) : null}
-
+      {tab === 'candidates' ? <CandidatesTab v={v} onAct={act} /> : null}
       {tab === 'wishlist' ? <Wishlist v={v} onAct={act} /> : null}
-
-      {tab === 'history' ? (
-      <section className="act-section">
-        {done.length === 0 ? (
-          <div className="act-quiet">No finished proposals yet.</div>
-        ) : (
-          <ProposalTable rows={done.slice(0, 50)} onAct={act} quotaAllowed={false} delivery={v.delivery} />
-        )}
-      </section>
-      ) : null}
+      {tab === 'history' ? <HistoryTab done={done} onAct={act} delivery={v.delivery} /> : null}
     </div>
+  );
+}
+
+function CandidatesTab({ v, onAct }: { v: WorkshopView; onAct: (w: () => Promise<unknown>) => Promise<void> }) {
+  return (
+    <section className="act-section">
+      {v.candidates.length === 0 ? (
+        <div className="act-quiet">Nothing to fix, update or add — or the workshop is not configured.</div>
+      ) : (
+        <div className="env">
+          {v.candidates.slice(0, 40).map((c) => (
+            <CandidateLine key={c.task_key} c={c} onAct={onAct} />
+          ))}
+        </div>
+      )}
+      {v.open_pr_apps === null && v.configured ? (
+        <div className="backlog-note">
+          <span aria-hidden="true">▨</span>
+          <span>Open pull requests could not be read, so nothing is picked automatically until they can.</span>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function HistoryTab({
+  done,
+  onAct,
+  delivery,
+}: {
+  done: ProposalSummary[];
+  onAct: (w: () => Promise<unknown>) => Promise<void>;
+  delivery: Delivery;
+}) {
+  return (
+    <section className="act-section">
+      {done.length === 0 ? (
+        <div className="act-quiet">No finished proposals yet.</div>
+      ) : (
+        <ProposalTable rows={done.slice(0, 50)} onAct={onAct} quotaAllowed={false} delivery={delivery} />
+      )}
+    </section>
   );
 }
 
@@ -735,22 +770,7 @@ function ProposalPanel({
           ) : null}
         </p>
         {p.reason ? <Notice tone="info" title="Why it is where it is">{p.reason}</Notice> : null}
-        {p.state === 'ready' ? (
-          <p>
-            <button className="btn" type="button" disabled={!quota.allowed} onClick={() => void onAct(() => submit(p.id, p.app, delivery))}>
-              {delivery.mode === 'push' ? `Push to ${delivery.branch}` : 'Open the pull request'}
-            </button>{' '}
-            <span className="dim">{quota.allowed ? '' : `The quota is spent; next slot ${until(quota.next_slot_at)}.`}</span>
-          </p>
-        ) : null}
-        {p.state === 'merged' && p.delivered && !p.delivered.reverted ? (
-          <p>
-            <button className="btn" type="button" onClick={() => void onAct(() => revert(p.id, p.app, p.delivered!.branch))}>
-              Revert this push
-            </button>{' '}
-            <span className="dim">Refused if anybody changed {p.app} on {p.delivered.branch} since.</span>
-          </p>
-        ) : null}
+        <ProposalActions p={p} onAct={onAct} quota={quota} delivery={delivery} />
         {p.summary ? (
           <>
             <h3 className="section-title">What the author says it changed</h3>
@@ -827,6 +847,40 @@ function ProposalPanel({
   );
 }
 
+
+/** The verbs on one proposal: submit it when ready, revert it once pushed. */
+function ProposalActions({
+  p,
+  onAct,
+  quota,
+  delivery,
+}: {
+  p: ProposalDetail['proposal'];
+  onAct: (w: () => Promise<unknown>) => Promise<void>;
+  quota: WorkshopView['quota'];
+  delivery: Delivery;
+}) {
+  return (
+    <>
+      {p.state === 'ready' ? (
+        <p>
+          <button className="btn" type="button" disabled={!quota.allowed} onClick={() => void onAct(() => submit(p.id, p.app, delivery))}>
+            {delivery.mode === 'push' ? `Push to ${delivery.branch}` : 'Open the pull request'}
+          </button>{' '}
+          <span className="dim">{quota.allowed ? '' : `The quota is spent; next slot ${until(quota.next_slot_at)}.`}</span>
+        </p>
+      ) : null}
+      {p.state === 'merged' && p.delivered && !p.delivered.reverted ? (
+        <p>
+          <button className="btn" type="button" onClick={() => void onAct(() => revert(p.id, p.app, p.delivered!.branch))}>
+            Revert this push
+          </button>{' '}
+          <span className="dim">Refused if anybody changed {p.app} on {p.delivered.branch} since.</span>
+        </p>
+      ) : null}
+    </>
+  );
+}
 
 /**
  * Whether GitHub would merge the open PR as it stands — GitHub's own `mergeable_state`, read
