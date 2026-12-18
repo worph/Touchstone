@@ -250,39 +250,14 @@ function ContextSection() {
         </div>
 
         <p className="dim" style={{ margin: '10px 2px 0', fontSize: 12.5, lineHeight: 1.6 }}>
-          Loaded into the administrator's prompt before every message — this box, its stores,
+          Loaded into the administrator&apos;s prompt before every message — this box, its stores,
           and how you want it worked. It is background, not authority: it cannot record a
           verdict and it cannot give the chat a tool it does not have.
         </p>
 
-        <div className="subject-refs" style={{ marginTop: 10 }}>
-          <div className="ref-line">
-            <span className="tag" style={tooBig ? { color: 'var(--crit)', borderColor: 'var(--crit)' } : undefined}>
-              {bytes.toLocaleString()} / {max.toLocaleString()} bytes
-            </span>
-            {doc?.modified_at ? (
-              <span className="tag">saved {new Date(doc.modified_at).toLocaleString()}</span>
-            ) : (
-              <span className="tag">never saved</span>
-            )}
-            {dirty ? <span className="tag">unsaved</span> : null}
-          </div>
-        </div>
+        <ContextStatus bytes={bytes} max={max} tooBig={tooBig} doc={doc} dirty={dirty} />
 
-        {error ? <Notice tone="error" title="That did not save">{error}</Notice> : null}
-        {tooBig ? (
-          <Notice tone="warn" title="That is too long to send">
-            A turn carries this, the tool catalogue, the live status and the conversation in
-            one prompt. Above {max.toLocaleString()} bytes the context crowds out the thing it
-            is meant to inform, so the server refuses it.
-          </Notice>
-        ) : null}
-        {saved && !dirty && !error ? (
-          <Notice tone="info" title="Saved">
-            The next message you send is answered with this in front of it. Conversations
-            already on screen pick it up too — it is read per turn, not per thread.
-          </Notice>
-        ) : null}
+        <ContextNotices error={error} tooBig={tooBig} saved={saved} dirty={dirty} max={max} />
       </div>
 
       <section className="panel pane" style={{ marginTop: 14 }}>
@@ -296,6 +271,70 @@ function ContextSection() {
         />
       </section>
 
+    </>
+  );
+}
+/** The size against the limit, and whether what is on screen is what is on disk. */
+function ContextStatus({
+  bytes,
+  max,
+  tooBig,
+  doc,
+  dirty,
+}: {
+  bytes: number;
+  max: number;
+  tooBig: boolean;
+  doc: ContextDoc | null;
+  dirty: boolean;
+}) {
+  return (
+    <div className="subject-refs" style={{ marginTop: 10 }}>
+      <div className="ref-line">
+        <span className="tag" style={tooBig ? { color: 'var(--crit)', borderColor: 'var(--crit)' } : undefined}>
+          {bytes.toLocaleString()} / {max.toLocaleString()} bytes
+        </span>
+        {doc?.modified_at ? (
+          <span className="tag">saved {new Date(doc.modified_at).toLocaleString()}</span>
+        ) : (
+          <span className="tag">never saved</span>
+        )}
+        {dirty ? <span className="tag">unsaved</span> : null}
+      </div>
+    </div>
+  );
+}
+
+/** A failed save, a draft over the limit, and a save that landed. */
+function ContextNotices({
+  error,
+  tooBig,
+  saved,
+  dirty,
+  max,
+}: {
+  error: string | null;
+  tooBig: boolean;
+  saved: boolean;
+  dirty: boolean;
+  max: number;
+}) {
+  return (
+    <>
+      {error ? <Notice tone="error" title="That did not save">{error}</Notice> : null}
+      {tooBig ? (
+        <Notice tone="warn" title="That is too long to send">
+          A turn carries this, the tool catalogue, the live status and the conversation in
+          one prompt. Above {max.toLocaleString()} bytes the context crowds out the thing it
+          is meant to inform, so the server refuses it.
+        </Notice>
+      ) : null}
+      {saved && !dirty && !error ? (
+        <Notice tone="info" title="Saved">
+          The next message you send is answered with this in front of it. Conversations
+          already on screen pick it up too — it is read per turn, not per thread.
+        </Notice>
+      ) : null}
     </>
   );
 }
@@ -407,21 +446,8 @@ function GitHubSection() {
     });
 
   const repo = info.repo ?? github.repo;
-  const [owner, name] = repo ? repo.split('/') : [undefined, undefined];
-  const source =
-    info.source === 'page'
-      ? `set here${info.set_at ? ` ${since(info.set_at)}` : ''}`
-      : info.source === 'boot'
-        ? 'from config.yaml / TOUCHSTONE_GITHUB_TOKEN'
-        : 'no token';
-  const status =
-    github.state === 'ok'
-      ? `works — as ${github.login}${github.label === false ? '; the "touchstone" label is missing' : ''}`
-      : github.state === 'failing'
-        ? `does not work — ${github.problems.join('; ')}`
-        : github.state === 'unknown'
-          ? 'not checked yet'
-          : 'the workshop cannot open pull requests until one is set';
+  const source = tokenSource(info);
+  const status = tokenStatus(github);
 
   return (
     <div className="panel" style={{ marginTop: 14 }}>
@@ -430,46 +456,7 @@ function GitHubSection() {
         <span className="dim" style={{ fontSize: 11.5 }}>{repo ?? 'no workshop origin'}</span>
       </div>
 
-      <p className="dim" style={{ margin: '10px 2px 0', fontSize: 12.5, lineHeight: 1.6 }}>
-        The account the workshop opens pull requests as. Make a <strong>fine-grained</strong> personal
-        access token, <strong>not a classic one</strong>: a classic token works, but it reaches every
-        repository the account can, while a fine-grained one reaches only {repo ? <code>{repo}</code> : 'the store'}.
-        The pull requests carry that person's name, so use an account that may speak for it
-        {info.expected_login ? <> — this instance expects <code>{info.expected_login}</code></> : null}.
-      </p>
-
-      <ol className="dim" style={{ margin: '10px 2px 0', paddingLeft: 20, fontSize: 12.5, lineHeight: 1.7 }}>
-        <li>
-          Open <a href={TOKENS_URL} target="_blank" rel="noreferrer">github.com/settings/tokens</a> →{' '}
-          <em>Fine-grained tokens</em> → <em>Generate new token</em> (or go{' '}
-          <a href={NEW_FINE_GRAINED_URL} target="_blank" rel="noreferrer">straight to the form</a>).
-        </li>
-        <li>
-          <strong>Resource owner:</strong> {owner ? <code>{owner}</code> : 'the store’s organisation'} — the
-          organisation, not your own account. A token owned by your account cannot open a pull request on
-          another owner’s repository.
-        </li>
-        <li>
-          <strong>Repository access:</strong> <em>Only select repositories</em> → {name ? <code>{name}</code> : 'the store repository'}.
-        </li>
-        <li>
-          <strong>Repository permissions:</strong> <em>Contents</em> read and write (to push a{' '}
-          <code>touchstone/…</code> branch), <em>Pull requests</em> read and write, <em>Metadata</em> read-only
-          (GitHub adds it). Nothing else.
-        </li>
-        <li>
-          <strong>Expiration</strong> is your call. When it lapses the status below turns failing and an alert
-          opens; paste a new one here.
-        </li>
-        <li>
-          If {owner ? <code>{owner}</code> : 'the organisation'} requires approval, an owner approves it under the
-          organisation’s <em>Settings → Personal access tokens</em>; until then GitHub refuses it.
-        </li>
-      </ol>
-      <p className="dim" style={{ margin: '8px 2px 0', fontSize: 12.5, lineHeight: 1.6 }}>
-        Once, by hand: create a <code>touchstone</code> label on {repo ? <code>{repo}</code> : 'the repository'}.
-        Without it pull requests still open, unlabelled — the token deliberately cannot create labels.
-      </p>
+      <TokenInstructions repo={repo} expectedLogin={info.expected_login} />
 
       <div className="subject-refs" style={{ marginTop: 10 }}>
         <div className="ref-line">
@@ -480,46 +467,14 @@ function GitHubSection() {
         </div>
       </div>
 
-      {info.settable ? (
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
-          <input
-            className="control"
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && token.trim() && !busy) save();
-            }}
-            placeholder={info.source ? 'paste a new token to replace it' : 'github_pat_…'}
-            aria-label="GitHub token"
-            style={{ flex: '1 1 16rem', minWidth: 0 }}
-          />
-          <button className="btn" type="button" disabled={busy || !token.trim()} onClick={save}>
-            {busy ? 'checking…' : info.source ? 'replace' : 'save'}
-          </button>
-          {info.source === 'page' ? (
-            <button
-              className="btn"
-              type="button"
-              disabled={busy}
-              title={info.boot_token ? 'Falls back to the token from config.yaml / the environment' : 'The workshop will have no token'}
-              onClick={() => {
-                if (window.confirm(info.boot_token ? 'Clear this token and fall back to the one from config.yaml / the environment?' : 'Clear this token? The workshop will have none.')) {
-                  void run(() => clearGitHubToken());
-                }
-              }}
-            >
-              clear
-            </button>
-          ) : null}
-        </div>
-      ) : (
-        <Notice tone="warn" title="This instance cannot keep a token">
-          The API has no data directory to write it to; set <code>TOUCHSTONE_GITHUB_TOKEN</code> instead.
-        </Notice>
-      )}
+      <TokenForm
+        info={info}
+        token={token}
+        busy={busy}
+        onToken={setToken}
+        onSave={save}
+        onClear={() => void run(() => clearGitHubToken())}
+      />
       <p className="dim" style={{ margin: '8px 2px 0', fontSize: 12 }}>
         Kept in <code>data/github-token</code> and never shown again. It takes effect at once and outranks{' '}
         <code>github.token</code> / <code>TOUCHSTONE_GITHUB_TOKEN</code>; clear falls back to them. Whether the
@@ -528,5 +483,140 @@ function GitHubSection() {
 
       {error ? <Notice tone="error" title="That did not save">{error}</Notice> : null}
     </div>
+  );
+}
+
+type TokenState = Awaited<ReturnType<typeof getGitHubToken>>;
+
+/** Where the token in use came from. */
+function tokenSource(info: TokenState['github_token']): string {
+  if (info.source === 'page') return `set here${info.set_at ? ` ${since(info.set_at)}` : ''}`;
+  if (info.source === 'boot') return 'from config.yaml / TOUCHSTONE_GITHUB_TOKEN';
+  return 'no token';
+}
+
+/** Whether that token works, as the last check found it. */
+function tokenStatus(github: TokenState['github']): string {
+  if (github.state === 'ok') {
+    return `works — as ${github.login}${github.label === false ? '; the "touchstone" label is missing' : ''}`;
+  }
+  if (github.state === 'failing') return `does not work — ${github.problems.join('; ')}`;
+  if (github.state === 'unknown') return 'not checked yet';
+  return 'the workshop cannot open pull requests until one is set';
+}
+
+/** The write-only field: paste, save or replace, and clear a token set here. */
+function TokenForm({
+  info,
+  token,
+  busy,
+  onToken,
+  onSave,
+  onClear,
+}: {
+  info: TokenState['github_token'];
+  token: string;
+  busy: boolean;
+  onToken: (token: string) => void;
+  onSave: () => void;
+  onClear: () => void;
+}) {
+  if (!info.settable) {
+    return (
+      <Notice tone="warn" title="This instance cannot keep a token">
+        The API has no data directory to write it to; set <code>TOUCHSTONE_GITHUB_TOKEN</code> instead.
+      </Notice>
+    );
+  }
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
+      <input
+        className="control"
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        value={token}
+        onChange={(e) => onToken(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && token.trim() && !busy) onSave();
+        }}
+        placeholder={info.source ? 'paste a new token to replace it' : 'github_pat_…'}
+        aria-label="GitHub token"
+        style={{ flex: '1 1 16rem', minWidth: 0 }}
+      />
+      <button className="btn" type="button" disabled={busy || !token.trim()} onClick={onSave}>
+        {busy ? 'checking…' : info.source ? 'replace' : 'save'}
+      </button>
+      {info.source === 'page' ? (
+        <button
+          className="btn"
+          type="button"
+          disabled={busy}
+          title={info.boot_token ? 'Falls back to the token from config.yaml / the environment' : 'The workshop will have no token'}
+          onClick={() => {
+            if (window.confirm(info.boot_token ? 'Clear this token and fall back to the one from config.yaml / the environment?' : 'Clear this token? The workshop will have none.')) {
+              onClear();
+            }
+          }}
+        >
+          clear
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Which kind of token to make, exactly how to scope it, and the label to create once. */
+function TokenInstructions({
+  repo,
+  expectedLogin,
+}: {
+  repo: string | null | undefined;
+  expectedLogin: TokenState['github_token']['expected_login'];
+}) {
+  const [owner, name] = repo ? repo.split('/') : [undefined, undefined];
+  return (
+    <>
+    <p className="dim" style={{ margin: '10px 2px 0', fontSize: 12.5, lineHeight: 1.6 }}>
+      The account the workshop opens pull requests as. Make a <strong>fine-grained</strong> personal
+      access token, <strong>not a classic one</strong>: a classic token works, but it reaches every
+      repository the account can, while a fine-grained one reaches only {repo ? <code>{repo}</code> : 'the store'}.
+      The pull requests carry that person&apos;s name, so use an account that may speak for it
+      {expectedLogin ? <> — this instance expects <code>{expectedLogin}</code></> : null}.
+    </p>
+
+    <ol className="dim" style={{ margin: '10px 2px 0', paddingLeft: 20, fontSize: 12.5, lineHeight: 1.7 }}>
+      <li>
+        Open <a href={TOKENS_URL} target="_blank" rel="noreferrer">github.com/settings/tokens</a> →{' '}
+        <em>Fine-grained tokens</em> → <em>Generate new token</em> (or go{' '}
+        <a href={NEW_FINE_GRAINED_URL} target="_blank" rel="noreferrer">straight to the form</a>).
+      </li>
+      <li>
+        <strong>Resource owner:</strong> {owner ? <code>{owner}</code> : 'the store’s organisation'} — the
+        organisation, not your own account. A token owned by your account cannot open a pull request on
+        another owner’s repository.
+      </li>
+      <li>
+        <strong>Repository access:</strong> <em>Only select repositories</em> → {name ? <code>{name}</code> : 'the store repository'}.
+      </li>
+      <li>
+        <strong>Repository permissions:</strong> <em>Contents</em> read and write (to push a{' '}
+        <code>touchstone/…</code> branch), <em>Pull requests</em> read and write, <em>Metadata</em> read-only
+        (GitHub adds it). Nothing else.
+      </li>
+      <li>
+        <strong>Expiration</strong> is your call. When it lapses the status below turns failing and an alert
+        opens; paste a new one here.
+      </li>
+      <li>
+        If {owner ? <code>{owner}</code> : 'the organisation'} requires approval, an owner approves it under the
+        organisation’s <em>Settings → Personal access tokens</em>; until then GitHub refuses it.
+      </li>
+    </ol>
+    <p className="dim" style={{ margin: '8px 2px 0', fontSize: 12.5, lineHeight: 1.6 }}>
+      Once, by hand: create a <code>touchstone</code> label on {repo ? <code>{repo}</code> : 'the repository'}.
+      Without it pull requests still open, unlabelled — the token deliberately cannot create labels.
+    </p>
+    </>
   );
 }

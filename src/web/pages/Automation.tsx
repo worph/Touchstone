@@ -15,7 +15,7 @@ import { subjectName } from '@shared/subject';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
-import type { QueueRow, QueueState, RequestRow, ScheduleResponse } from '@shared/schedule';
+import type { LineHold, QueueRow, QueueState, RequestRow, ScheduleResponse } from '@shared/schedule';
 import AuditControl from '../components/AuditControl';
 import { ErrorState, Loading, Notice } from '../components/Ui';
 import {
@@ -94,24 +94,11 @@ export default function Automation() {
   if (!data && error) return <ErrorState error={error} what="automated mode" />;
   if (!data) return <Loading what="automated mode" />;
 
-  const armed = data.armed === true;
   const wired = data.armed !== null;
-  const runnerOff = data.runner_enabled === false;
   const runningRows = data.queue.filter((r) => r.state === 'running');
-  const running = runningRows[0];
   const backlog = data.queue.filter((r) => r.position !== undefined);
-  const next = backlog.find((r) => r.state !== 'running');
-  const requested = data.requests;
   /** What a person asked for — the line's foreground. Background rows follow it (requirements §26). */
-  const asked = requested.filter((r) => !r.background);
-  /**
-   * The head of the request queue, when there is one and nothing is moving.
-   *
-   * Read off the last decision rather than recomputed here: `waiting_on` is set by the same
-   * function that made the pick, so the page cannot disagree with the loop about which item
-   * is being held up or why.
-   */
-  const waitingOn = data.last_tick?.decision.waiting_on ?? null;
+  const asked = data.requests.filter((r) => !r.background);
 
   return (
     <div className="page page--wide">
@@ -130,169 +117,24 @@ export default function Automation() {
       ) : null}
 
       {/* ── the switch ───────────────────────────────────────────────────── */}
-      <section className="act-section">
-        <h2 className="act-h">Automated mode</h2>
-
-        <div className="auto-switch" data-armed={armed ? 'yes' : 'no'}>
-          <div className="auto-switch-state">
-            <span className="auto-dot" aria-hidden="true" />
-            <div>
-              <div className="auto-state-word">{armed ? 'Running' : 'Stopped'}</div>
-              <div className="auto-state-sub">
-                {armed
-                  ? `Working through the backlog on every platform at once — as many apps as there are free benches and browsers — after everything somebody asked for, each bench resting ${data.constants.cooldown_min} minutes between jobs.`
-                  : asked.length > 0
-                    ? `The backlog is not being worked. ${plural(asked.length, 'request')} will still run — this switch stops the loop helping itself, not work somebody asked for.`
-                    : 'The backlog is not being worked. Audits you ask for still run.'}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className={`btn auto-btn ${armed ? 'auto-btn--stop' : 'auto-btn--start'}`}
-            disabled={!wired || busy !== null}
-            onClick={() => void act('arm', () => setArmed(!armed))}
-          >
-            {busy === 'arm' ? 'working…' : armed ? 'Stop' : 'Start'}
-          </button>
-        </div>
-
-        {/* Stopping is only "claim nothing further" — say so before it is pressed, not
-            after, because the alternative reading is that Stop kills the audit in flight. */}
-        {armed && running ? (
-          <div className="backlog-note">
-            <span aria-hidden="true">◴</span>
-            <span>
-              {runningRows.map((r) => subjectName(r.subject)).join(', ')}{' '}
-              {runningRows.length === 1 ? 'is' : 'are'} being audited now. Stopping lets{' '}
-              {runningRows.length === 1 ? 'it' : 'them'} finish and record — nothing new starts
-              after.
-            </span>
-          </div>
-        ) : null}
-
-        {runnerOff ? (
-          <Notice tone="warn" title="The runner is switched off">
-            The scheduler will pick an app and then be told the runner is disabled, so no
-            audit happens. Turn it on in <Link to="/settings/automation">Settings</Link> — it is
-            a separate switch on purpose, because it also gates audits you start by hand.
-          </Notice>
-        ) : null}
-
-        {data.armed_source === 'override' ? (
-          <div className="auto-foot">
-            Running on a value <code>config.yaml</code> does not hold — it says{' '}
-            <code>armed: {String(data.armed_default)}</code>. The switch above writes the file.
-          </div>
-        ) : null}
-      </section>
+      <AutoSwitch
+        data={data}
+        wired={wired}
+        asked={asked.length}
+        runningRows={runningRows}
+        busy={busy}
+        act={act}
+      />
 
       {/* ── what it last decided, and when it decides again ───────────────── */}
-      <section className="act-section">
-        <h2 className="act-h">
-          Last decision
-          <button
-            type="button"
-            className="btn btn--sm act-h-action"
-            disabled={!wired || busy !== null}
-            onClick={() => void act('tick', () => tickNow())}
-          >
-            {busy === 'tick' ? 'deciding…' : 'decide now'}
-          </button>
-        </h2>
-
-        {data.last_tick ? (
-          <div className="auto-tick">
-            <div className="auto-tick-state">{data.last_tick.state}</div>
-            <div className="auto-tick-when">
-              {stamp(data.last_tick.at)} · {since(data.last_tick.at)}
-              {data.next_tick_at ? <> · next check {until(data.next_tick_at)}</> : null}
-            </div>
-          </div>
-        ) : (
-          <div className="act-quiet">
-            The scheduler has not decided anything yet. It decides on boot and every{' '}
-            {data.constants.tick_min} minutes after that.
-          </div>
-        )}
-
-        <div className="auto-facts">
-          <Fact label="Backlog" value={`${backlog.length} of ${data.queue.length}`} />
-          <Fact
-            label="Next up"
-            value={
-              next ? subjectName(next.subject) : running ? 'after the current one' : 'nothing due'
-            }
-          />
-          {/* With a lease registry the gap belongs to each bench (requirements §26); the
-              per-platform countdown is only what a single-flight rig still runs on. */}
-          <Fact
-            label={data.browsers ? 'Bench rest' : 'Cooldown'}
-            value={
-              data.browsers
-                ? `${data.constants.cooldown_min}m between jobs`
-                : data.cooldown_left_min > 0
-                  ? `${data.cooldown_left_min}m left of ${data.constants.cooldown_min}m`
-                  : `clear (${data.constants.cooldown_min}m between audits)`
-            }
-          />
-          <Fact label="Checks every" value={`${data.constants.tick_min}m`} />
-          <Fact label="Re-audits after" value={`${data.constants.fresh_days}d`} />
-          <Fact label="Gives up after" value={`${data.constants.max_tries} failed tries`} />
-        </div>
-
-        {/* One row per platform: each has its own line and its own benches, each bench its own rest,
-            and shares the browsers with the others. "Full" and "no usable bench" are different
-            facts — a busy pool is working — so the row says which. */}
-        {data.lines && data.lines.length > 0 ? (
-          <div className="auto-lines">
-            {data.lines.map((l) => {
-              const hold = data.last_tick?.decision.held?.find((h) => h.line === l.line);
-              return (
-                <div className="auto-line" key={l.line} data-why={hold?.why}>
-                  <span className="auto-line__name">{l.label}</span>
-                  {l.benches ? (
-                    <span className="auto-line__cap num">
-                      {l.benches.free} of {l.benches.total} {l.benches.total === 1 ? 'bench' : 'benches'} free
-                    </span>
-                  ) : null}
-                  <span className="auto-line__cool">
-                    {l.benches
-                      ? l.benches.resting
-                        ? `${l.benches.resting} resting`
-                        : 'none resting'
-                      : l.cooldown_left_min > 0
-                        ? `cooldown ${l.cooldown_left_min}m`
-                        : 'no cooldown'}
-                  </span>
-                  <span className="auto-line__why dim">{hold ? hold.reason : ''}</span>
-                </div>
-              );
-            })}
-            {data.browsers ? (
-              <div className="auto-line">
-                <span className="auto-line__name">Browsers</span>
-                <span className="auto-line__cap num">
-                  {data.browsers.free} of {data.browsers.total} free
-                </span>
-                <span className="auto-line__cool dim">shared by every platform</span>
-                <span className="auto-line__why" />
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* The freshness rule is the one number that decides whether "continuous" means a
-            carousel or a weekly sweep, and it is not obvious from the number alone. */}
-        <div className="auto-foot">
-          The backlog is worked by kind: apps that changed in the store or were never audited
-          first, then retries, then the workshop’s own work, then apps past{' '}
-          {data.constants.fresh_days} days, and last — as filler — apps only the standard moved
-          under. Anything somebody asks for goes before all of it, in the order it was asked.
-          The loop idles only when none of that is due. The cadence,
-          retries and bench guard are set in <Link to="/settings/automation">Settings</Link>.
-        </div>
-      </section>
+      <LastDecision
+        data={data}
+        wired={wired}
+        backlog={backlog}
+        running={runningRows.length > 0}
+        busy={busy}
+        act={act}
+      />
 
       {/* ── what somebody asked for ───────────────────────────────────────── */}
       {/* Its own section, above the backlog and not merged into it, because they answer
@@ -301,45 +143,7 @@ export default function Automation() {
           above is on. The backlog is the rotation the loop works out for itself, which that
           switch gates. Rendering them as one list is how an operator comes to believe a
           request started something, or that stopping the loop stopped their audit. */}
-      <section className="act-section">
-        <h2 className="act-h">
-          Requested <span className="act-count">{asked.length}</span>
-        </h2>
-
-        {requested.length === 0 ? (
-          <div className="act-quiet">
-            Nothing has been asked for. Press <strong>Audit</strong> on any app to put it here.
-          </div>
-        ) : (
-          <div className="env">
-            {requested.map((row) => (
-              <RequestLine key={`${row.kind}:${row.id}`} row={row} onChanged={flag} />
-            ))}
-          </div>
-        )}
-
-        {/* The one thing no row can say: why the head is not moving. Without it "waiting" and
-            "nothing is happening" render identically, and the operator has no way to tell a
-            queue that is working from one that is stuck. */}
-        {waitingOn ? (
-          <div className="backlog-note">
-            <span aria-hidden="true">▨</span>
-            <span>
-              Nothing is starting — {data.last_tick?.decision.reason ?? 'the loop is waiting'}.
-              The queue holds rather than skipping, so {waitingOn} and everything behind it wait
-              for this to clear.
-            </span>
-          </div>
-        ) : null}
-        {/* The workshop is last in this line and says why it is not starting, which is a
-            different thing from the queue being stuck: it is waiting for quiet on purpose. */}
-        {data.last_tick?.decision.workshop_hold ? (
-          <div className="backlog-note">
-            <span aria-hidden="true">⚒</span>
-            <span>The workshop {data.last_tick.decision.workshop_hold}.</span>
-          </div>
-        ) : null}
-      </section>
+      <RequestedSection data={data} asked={asked.length} onChanged={flag} />
 
       {/* ── the backlog the loop works out for itself ─────────────────────── */}
       <section className="act-section">
@@ -366,6 +170,284 @@ export default function Automation() {
         )}
       </section>
     </div>
+  );
+}
+type Busy = 'arm' | 'tick' | null;
+type Act = (which: 'arm' | 'tick', run: () => Promise<ScheduleResponse>) => Promise<void>;
+type Line = NonNullable<ScheduleResponse['lines']>[number];
+
+/** The switch, and why it is or is not currently doing anything. */
+function AutoSwitch({
+  data,
+  wired,
+  asked,
+  runningRows,
+  busy,
+  act,
+}: {
+  data: ScheduleResponse;
+  wired: boolean;
+  /** How many requests a person made — they run whether or not the switch is on. */
+  asked: number;
+  runningRows: QueueRow[];
+  busy: Busy;
+  act: Act;
+}) {
+  const armed = data.armed === true;
+  const runnerOff = data.runner_enabled === false;
+  return (
+    <section className="act-section">
+      <h2 className="act-h">Automated mode</h2>
+
+      <div className="auto-switch" data-armed={armed ? 'yes' : 'no'}>
+        <div className="auto-switch-state">
+          <span className="auto-dot" aria-hidden="true" />
+          <div>
+            <div className="auto-state-word">{armed ? 'Running' : 'Stopped'}</div>
+            <div className="auto-state-sub">
+              {switchSubtext(armed, asked, data.constants.cooldown_min)}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`btn auto-btn ${armed ? 'auto-btn--stop' : 'auto-btn--start'}`}
+          disabled={!wired || busy !== null}
+          onClick={() => void act('arm', () => setArmed(!armed))}
+        >
+          {busy === 'arm' ? 'working…' : armed ? 'Stop' : 'Start'}
+        </button>
+      </div>
+
+      {/* Stopping is only "claim nothing further" — say so before it is pressed, not
+          after, because the alternative reading is that Stop kills the audit in flight. */}
+      {armed && runningRows.length > 0 ? (
+        <div className="backlog-note">
+          <span aria-hidden="true">◴</span>
+          <span>
+            {runningRows.map((r) => subjectName(r.subject)).join(', ')}{' '}
+            {runningRows.length === 1 ? 'is' : 'are'} being audited now. Stopping lets{' '}
+            {runningRows.length === 1 ? 'it' : 'them'} finish and record — nothing new starts
+            after.
+          </span>
+        </div>
+      ) : null}
+
+      {runnerOff ? (
+        <Notice tone="warn" title="The runner is switched off">
+          The scheduler will pick an app and then be told the runner is disabled, so no
+          audit happens. Turn it on in <Link to="/settings/automation">Settings</Link> — it is
+          a separate switch on purpose, because it also gates audits you start by hand.
+        </Notice>
+      ) : null}
+
+      {data.armed_source === 'override' ? (
+        <div className="auto-foot">
+          Running on a value <code>config.yaml</code> does not hold — it says{' '}
+          <code>armed: {String(data.armed_default)}</code>. The switch above writes the file.
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/** The sentence under the switch's state word. */
+function switchSubtext(armed: boolean, asked: number, cooldownMin: number): string {
+  if (armed) {
+    return `Working through the backlog on every platform at once — as many apps as there are free benches and browsers — after everything somebody asked for, each bench resting ${cooldownMin} minutes between jobs.`;
+  }
+  if (asked > 0) {
+    return `The backlog is not being worked. ${plural(asked, 'request')} will still run — this switch stops the loop helping itself, not work somebody asked for.`;
+  }
+  return 'The backlog is not being worked. Audits you ask for still run.';
+}
+
+/** What the loop last decided, and when it decides again. */
+function LastDecision({
+  data,
+  wired,
+  backlog,
+  running,
+  busy,
+  act,
+}: {
+  data: ScheduleResponse;
+  wired: boolean;
+  backlog: QueueRow[];
+  running: boolean;
+  busy: Busy;
+  act: Act;
+}) {
+  const next = backlog.find((r) => r.state !== 'running');
+  const held = data.last_tick?.decision.held;
+  return (
+    <section className="act-section">
+      <h2 className="act-h">
+        Last decision
+        <button
+          type="button"
+          className="btn btn--sm act-h-action"
+          disabled={!wired || busy !== null}
+          onClick={() => void act('tick', () => tickNow())}
+        >
+          {busy === 'tick' ? 'deciding…' : 'decide now'}
+        </button>
+      </h2>
+
+      {data.last_tick ? (
+        <div className="auto-tick">
+          <div className="auto-tick-state">{data.last_tick.state}</div>
+          <div className="auto-tick-when">
+            {stamp(data.last_tick.at)} · {since(data.last_tick.at)}
+            {data.next_tick_at ? <> · next check {until(data.next_tick_at)}</> : null}
+          </div>
+        </div>
+      ) : (
+        <div className="act-quiet">
+          The scheduler has not decided anything yet. It decides on boot and every{' '}
+          {data.constants.tick_min} minutes after that.
+        </div>
+      )}
+
+      <div className="auto-facts">
+        <Fact label="Backlog" value={`${backlog.length} of ${data.queue.length}`} />
+        <Fact
+          label="Next up"
+          value={
+            next ? subjectName(next.subject) : running ? 'after the current one' : 'nothing due'
+          }
+        />
+        {/* With a lease registry the gap belongs to each bench (requirements §26); the
+            per-platform countdown is only what a single-flight rig still runs on. */}
+        <Fact label={data.browsers ? 'Bench rest' : 'Cooldown'} value={cooldownText(data)} />
+        <Fact label="Checks every" value={`${data.constants.tick_min}m`} />
+        <Fact label="Re-audits after" value={`${data.constants.fresh_days}d`} />
+        <Fact label="Gives up after" value={`${data.constants.max_tries} failed tries`} />
+      </div>
+
+      {/* One row per platform: each has its own line and its own benches, each bench its own rest,
+          and shares the browsers with the others. "Full" and "no usable bench" are different
+          facts — a busy pool is working — so the row says which. */}
+      {data.lines && data.lines.length > 0 ? (
+        <div className="auto-lines">
+          {data.lines.map((l) => (
+            <LineRow key={l.line} line={l} hold={held?.find((h) => h.line === l.line)} />
+          ))}
+          {data.browsers ? (
+            <div className="auto-line">
+              <span className="auto-line__name">Browsers</span>
+              <span className="auto-line__cap num">
+                {data.browsers.free} of {data.browsers.total} free
+              </span>
+              <span className="auto-line__cool dim">shared by every platform</span>
+              <span className="auto-line__why" />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* The freshness rule is the one number that decides whether "continuous" means a
+          carousel or a weekly sweep, and it is not obvious from the number alone. */}
+      <div className="auto-foot">
+        The backlog is worked by kind: apps that changed in the store or were never audited
+        first, then retries, then the workshop’s own work, then apps past{' '}
+        {data.constants.fresh_days} days, and last — as filler — apps only the standard moved
+        under. Anything somebody asks for goes before all of it, in the order it was asked.
+        The loop idles only when none of that is due. The cadence,
+        retries and bench guard are set in <Link to="/settings/automation">Settings</Link>.
+      </div>
+    </section>
+  );
+}
+
+/** The gap between jobs: per bench with a lease registry, a countdown on a single-flight rig. */
+function cooldownText(data: ScheduleResponse): string {
+  const cooldown = data.constants.cooldown_min;
+  if (data.browsers) return `${cooldown}m between jobs`;
+  if (data.cooldown_left_min > 0) return `${data.cooldown_left_min}m left of ${cooldown}m`;
+  return `clear (${cooldown}m between audits)`;
+}
+
+/** One platform's line: its benches, their rest, and why the last decision held it. */
+function LineRow({ line: l, hold }: { line: Line; hold: LineHold | undefined }) {
+  return (
+    <div className="auto-line" data-why={hold?.why}>
+      <span className="auto-line__name">{l.label}</span>
+      {l.benches ? (
+        <span className="auto-line__cap num">
+          {l.benches.free} of {l.benches.total} {l.benches.total === 1 ? 'bench' : 'benches'} free
+        </span>
+      ) : null}
+      <span className="auto-line__cool">{restText(l)}</span>
+      <span className="auto-line__why dim">{hold ? hold.reason : ''}</span>
+    </div>
+  );
+}
+
+function restText(l: Line): string {
+  if (l.benches) return l.benches.resting ? `${l.benches.resting} resting` : 'none resting';
+  return l.cooldown_left_min > 0 ? `cooldown ${l.cooldown_left_min}m` : 'no cooldown';
+}
+
+/** What somebody asked for, and why the head of that line is not moving when it is not. */
+function RequestedSection({
+  data,
+  asked,
+  onChanged,
+}: {
+  data: ScheduleResponse;
+  asked: number;
+  onChanged: (s: ScheduleResponse) => void;
+}) {
+  const requested = data.requests;
+  /**
+   * The head of the request queue, when there is one and nothing is moving.
+   *
+   * Read off the last decision rather than recomputed here: `waiting_on` is set by the same
+   * function that made the pick, so the page cannot disagree with the loop about which item
+   * is being held up or why.
+   */
+  const waitingOn = data.last_tick?.decision.waiting_on ?? null;
+  return (
+    <section className="act-section">
+      <h2 className="act-h">
+        Requested <span className="act-count">{asked}</span>
+      </h2>
+
+      {requested.length === 0 ? (
+        <div className="act-quiet">
+          Nothing has been asked for. Press <strong>Audit</strong> on any app to put it here.
+        </div>
+      ) : (
+        <div className="env">
+          {requested.map((row) => (
+            <RequestLine key={`${row.kind}:${row.id}`} row={row} onChanged={onChanged} />
+          ))}
+        </div>
+      )}
+
+      {/* The one thing no row can say: why the head is not moving. Without it "waiting" and
+          "nothing is happening" render identically, and the operator has no way to tell a
+          queue that is working from one that is stuck. */}
+      {waitingOn ? (
+        <div className="backlog-note">
+          <span aria-hidden="true">▨</span>
+          <span>
+            Nothing is starting — {data.last_tick?.decision.reason ?? 'the loop is waiting'}.
+            The queue holds rather than skipping, so {waitingOn} and everything behind it wait
+            for this to clear.
+          </span>
+        </div>
+      ) : null}
+      {/* The workshop is last in this line and says why it is not starting, which is a
+          different thing from the queue being stuck: it is waiting for quiet on purpose. */}
+      {data.last_tick?.decision.workshop_hold ? (
+        <div className="backlog-note">
+          <span aria-hidden="true">⚒</span>
+          <span>The workshop {data.last_tick.decision.workshop_hold}.</span>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

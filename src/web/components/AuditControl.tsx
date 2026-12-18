@@ -28,6 +28,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import type { BenchWindow } from '@shared/activity';
 import type { ScheduleResponse } from '@shared/schedule';
 import { flagSubject, getSchedule, startAssay } from '../data/client';
 import { refreshRunStatus, useRunStatus } from '../data/runStatus';
@@ -71,11 +72,6 @@ export default function AuditControl({
   const [error, setError] = useState<string | null>(null);
   const wasRunning = useRef(0);
 
-  // One press asks for an audit on every platform, so the note is about whichever pools
-  // cannot currently take one — not about "the pool", which stopped having a referent.
-  const pools = status?.benches;
-  const empty = pools?.filter((p) => p.leasable === 0) ?? [];
-  const poolUp = pools && pools.length > 0 ? empty.length === 0 : null;
   // This app's runs — one per platform at most, and possibly both at once.
   const mine = (status?.runs ?? []).filter((r) => r.subject === subject);
   const ours = mine.length > 0;
@@ -118,66 +114,161 @@ export default function AuditControl({
   if (queued === undefined) return null;
 
   const off = Boolean(status && !status.enabled);
-  const word = ours ? `auditing… ${mmss(elapsed)}` : queued ? 'queued' : 'Audit';
-  const title = off
-    ? 'The runner is off — set runner.enabled in config.yaml'
-    : ours
-      ? 'This app is being audited now.'
-      : queued
-        ? 'This app is in the queue. Press again to withdraw the request.'
-        : 'Audit this app on every platform. Each starts as soon as a bench and a browser of its platform are free — immediately if nothing is waiting.';
+  const disabled = busy || off || ours;
+  const title = error ?? titleFor({ off, ours, queued });
 
   if (variant === 'row') {
     return (
-      <span className="row-audit">
-        <button
-          className={`btn btn--sm row-audit__btn${queued ? ' row-audit__btn--on' : ''}`}
-          type="button"
-          disabled={busy || off || ours}
-          onClick={() => void press()}
-          aria-pressed={queued}
-          aria-label={`${queued ? 'Withdraw the audit request for' : 'Audit'} ${label ?? subject}`}
-          title={error ?? title}
-        >
-          {ours ? '◴' : queued ? `⏳${position ? ` ${position}` : ''}` : 'Audit'}
-        </button>
-        {error ? <span className="row-action__err" role="alert">!</span> : null}
-      </span>
+      <RowAuditButton
+        queued={queued}
+        position={position}
+        ours={ours}
+        disabled={disabled}
+        name={label ?? subject}
+        title={title}
+        error={error}
+        onPress={() => void press()}
+      />
     );
   }
 
   const last = status?.last?.subject === subject ? status.last : null;
 
   return (
+    <PageAuditButton
+      queued={queued}
+      position={position}
+      ours={ours}
+      elapsed={elapsed}
+      disabled={disabled}
+      title={title}
+      onPress={() => void press()}
+    >
+      <AuditNote error={error} pools={status?.benches} queued={queued} last={last} />
+    </PageAuditButton>
+  );
+}
+
+/** The labelled button beside a heading — the word for the state, a clock while auditing — and its note. */
+function PageAuditButton({
+  queued,
+  position,
+  ours,
+  elapsed,
+  disabled,
+  title,
+  onPress,
+  children,
+}: {
+  queued: boolean;
+  position?: number;
+  ours: boolean;
+  elapsed: number;
+  disabled: boolean;
+  title: string;
+  onPress: () => void;
+  children: React.ReactNode;
+}) {
+  const word = ours ? `auditing… ${mmss(elapsed)}` : queued ? 'queued' : 'Audit';
+  return (
     <span className="reassay">
       <button
         className={`btn${queued ? ' auditbtn--on' : ''}`}
         type="button"
-        disabled={busy || off || ours}
-        onClick={() => void press()}
+        disabled={disabled}
+        onClick={onPress}
         aria-pressed={queued}
-        title={error ?? title}
+        title={title}
       >
         {word}
         {queued && position ? ` · ${position}` : ''}
       </button>
 
-      {error ? <span className="reassay-note reassay-note--bad">{error}</span> : null}
-      {/* The condition *and* when it lifts. Naming only the fault leaves an operator with
-          nowhere to go and nothing to wait for. Since the queue, a dead pool no longer
-          degrades a run — it holds the line — so the note says that instead. */}
-      {!error && poolUp === false ? (
-        <span className="reassay-note">
-          {empty.length === pools?.length
-            ? 'no usable bench'
-            : `no usable ${empty.map((p) => p.label).join(', ')} bench`}
-          {' '}— that line waits rather than auditing half the rubric
-          {empty[0]?.window ? ` · ${empty[0].window}` : ''}
-        </span>
-      ) : null}
-      {!error && poolUp !== false && !queued && last ? (
-        <span className="reassay-note">{describeLast(last)}</span>
-      ) : null}
+      {children}
+    </span>
+  );
+}
+
+/** The one note beside the page button: the error, else a pool that cannot take the audit, else the last result. */
+function AuditNote({
+  error,
+  pools,
+  queued,
+  last,
+}: {
+  error: string | null;
+  pools: BenchWindow[] | undefined;
+  queued: boolean;
+  last: Parameters<typeof describeLast>[0] | null;
+}) {
+  if (error) return <span className="reassay-note reassay-note--bad">{error}</span>;
+  // One press asks for an audit on every platform, so the note is about whichever pools
+  // cannot currently take one — not about "the pool", which stopped having a referent.
+  const empty = pools?.filter((p) => p.leasable === 0) ?? [];
+  if (pools && pools.length > 0 && empty.length > 0) return <PoolNote pools={pools} empty={empty} />;
+  if (!queued && last) return <span className="reassay-note">{describeLast(last)}</span>;
+  return null;
+}
+
+/** What pressing would do, or why it cannot be pressed. */
+function titleFor({ off, ours, queued }: { off: boolean; ours: boolean; queued: boolean }): string {
+  if (off) return 'The runner is off — set runner.enabled in config.yaml';
+  if (ours) return 'This app is being audited now.';
+  if (queued) return 'This app is in the queue. Press again to withdraw the request.';
+  return 'Audit this app on every platform. Each starts as soon as a bench and a browser of its platform are free — immediately if nothing is waiting.';
+}
+
+/** The control inside a table row: a glyph for the state, the words in its labels. */
+function RowAuditButton({
+  queued,
+  position,
+  ours,
+  disabled,
+  name,
+  title,
+  error,
+  onPress,
+}: {
+  queued: boolean;
+  position?: number;
+  ours: boolean;
+  disabled: boolean;
+  name: string;
+  title: string;
+  error: string | null;
+  onPress: () => void;
+}) {
+  return (
+    <span className="row-audit">
+      <button
+        className={`btn btn--sm row-audit__btn${queued ? ' row-audit__btn--on' : ''}`}
+        type="button"
+        disabled={disabled}
+        onClick={onPress}
+        aria-pressed={queued}
+        aria-label={`${queued ? 'Withdraw the audit request for' : 'Audit'} ${name}`}
+        title={title}
+      >
+        {ours ? '◴' : queued ? `⏳${position ? ` ${position}` : ''}` : 'Audit'}
+      </button>
+      {error ? <span className="row-action__err" role="alert">!</span> : null}
+    </span>
+  );
+}
+
+/**
+ * The condition *and* when it lifts. Naming only the fault leaves an operator with nowhere to
+ * go and nothing to wait for. Since the queue, a dead pool no longer degrades a run — it holds
+ * the line — so the note says that instead.
+ */
+function PoolNote({ pools, empty }: { pools: BenchWindow[] | undefined; empty: BenchWindow[] }) {
+  return (
+    <span className="reassay-note">
+      {empty.length === pools?.length
+        ? 'no usable bench'
+        : `no usable ${empty.map((p) => p.label).join(', ')} bench`}
+      {' '}— that line waits rather than auditing half the rubric
+      {empty[0]?.window ? ` · ${empty[0].window}` : ''}
     </span>
   );
 }

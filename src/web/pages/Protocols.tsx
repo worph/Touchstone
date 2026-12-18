@@ -47,7 +47,7 @@ export default function Protocols() {
 
   const protocols = list.data?.protocols ?? [];
   const linked = params.get('p');
-  const current = selected ?? (linked && protocols.some((p) => p.id === linked) ? linked : null) ?? protocols[0]?.id ?? null;
+  const current = currentProtocol(selected, linked, protocols);
 
   const load = useCallback(async (id: string) => {
     setError(null);
@@ -118,50 +118,23 @@ export default function Protocols() {
           <span className="section-title">protocol</span>
           <span className="dim" style={{ fontSize: 11.5 }}>{list.data?.directory}</span>
           <div style={{ flex: 1 }} />
-          {mode === 'read' ? (
-            <button className="btn" type="button" onClick={() => setMode('edit')}>edit</button>
-          ) : (
-            <>
-              <input
-                className="control proto-why"
-                value={message}
-                maxLength={200}
-                placeholder="why this change"
-                aria-label="why this change"
-                onChange={(e) => setMessage(e.target.value)}
-              />
-              <button className="btn" type="button" disabled={saving} onClick={() => { setDraft(doc?.body ?? ''); setMessage(''); setMode('read'); }}>
-                cancel
-              </button>
-              <button
-                className="btn"
-                type="button"
-                disabled={saving || !dirty || message.trim() === ''}
-                title="Saving records a new revision. Every assay records the revision that judged it, and the reason is the only part a diff cannot recover."
-                onClick={() => void save()}
-              >
-                {saving ? 'saving…' : 'save'}
-              </button>
-            </>
-          )}
+          <EditBar
+            mode={mode}
+            message={message}
+            saving={saving}
+            dirty={dirty}
+            onEdit={() => setMode('edit')}
+            onCancel={() => { setDraft(doc?.body ?? ''); setMessage(''); setMode('read'); }}
+            onSave={() => void save()}
+            onMessage={setMessage}
+          />
         </div>
 
-        <div className="proto-tabs">
-          {protocols.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className="proto-tab"
-              aria-pressed={p.id === current}
-              onClick={() => { setSelected(p.id); setSaved(null); setParams({}, { replace: true }); }}
-            >
-              {p.name}
-              <span className="dim mono"> @{shortSha(p.sha256)}</span>
-              {p.kind === 'orchestrator' ? <span className="tag">composes</span> : null}
-              {p.requires?.includes('bench') ? <span className="tag">needs a bench</span> : null}
-            </button>
-          ))}
-        </div>
+        <ProtocolTabs
+          protocols={protocols}
+          current={current}
+          onPick={(id) => { setSelected(id); setSaved(null); setParams({}, { replace: true }); }}
+        />
 
         {error ? <Notice tone="error" title="That did not work">{error}</Notice> : null}
         {saved && !error ? <Notice tone="info" title={saved}>The next audit will use it. Assays already in the archive keep the revision they were graded against, and it is still readable below.</Notice> : null}
@@ -175,21 +148,7 @@ export default function Protocols() {
         {doc ? <ProtocolMeta meta={doc.meta} file={doc.file} sha256={doc.sha256} bytes={doc.bytes} revision={doc.revision} /> : null}
       </div>
 
-      <section className="panel pane" style={{ marginTop: 14 }}>
-        {mode === 'edit' ? (
-          <textarea
-            className="proto-editor"
-            value={draft}
-            spellCheck={false}
-            onChange={(e) => setDraft(e.target.value)}
-            aria-label="protocol source"
-          />
-        ) : doc ? (
-          <MarkdownView html={doc.html} />
-        ) : (
-          <Loading what="the protocol" />
-        )}
-      </section>
+      <ProtocolBody mode={mode} draft={draft} doc={doc} onDraft={setDraft} />
 
       {current && mode === 'read' ? (
         <ProtocolHistory
@@ -206,6 +165,122 @@ export default function Protocols() {
           }}
         />
       ) : null}
+    </div>
+  );
+}
+/** The protocol on screen: the one picked here, else the one a link named, else the first. */
+function currentProtocol(selected: string | null, linked: string | null, protocols: ProtocolSummary[]): string | null {
+  if (selected !== null) return selected;
+  if (linked && protocols.some((p) => p.id === linked)) return linked;
+  return protocols[0]?.id ?? null;
+}
+
+/** `edit` while reading; while editing, the reason for the change, `cancel` and `save`. */
+function EditBar({
+  mode,
+  message,
+  saving,
+  dirty,
+  onEdit,
+  onCancel,
+  onSave,
+  onMessage,
+}: {
+  mode: 'read' | 'edit';
+  message: string;
+  saving: boolean;
+  dirty: boolean;
+  onEdit: () => void;
+  onCancel: () => void;
+  onSave: () => void;
+  onMessage: (message: string) => void;
+}) {
+  if (mode === 'read') {
+    return <button className="btn" type="button" onClick={onEdit}>edit</button>;
+  }
+  return (
+    <>
+      <input
+        className="control proto-why"
+        value={message}
+        maxLength={200}
+        placeholder="why this change"
+        aria-label="why this change"
+        onChange={(e) => onMessage(e.target.value)}
+      />
+      <button className="btn" type="button" disabled={saving} onClick={onCancel}>
+        cancel
+      </button>
+      <button
+        className="btn"
+        type="button"
+        disabled={saving || !dirty || message.trim() === ''}
+        title="Saving records a new revision. Every assay records the revision that judged it, and the reason is the only part a diff cannot recover."
+        onClick={onSave}
+      >
+        {saving ? 'saving…' : 'save'}
+      </button>
+    </>
+  );
+}
+
+/** The source while editing; the rendered document while reading. */
+function ProtocolBody({
+  mode,
+  draft,
+  doc,
+  onDraft,
+}: {
+  mode: 'read' | 'edit';
+  draft: string;
+  doc: ProtocolDoc | null;
+  onDraft: (draft: string) => void;
+}) {
+  return (
+    <section className="panel pane" style={{ marginTop: 14 }}>
+      {mode === 'edit' ? (
+        <textarea
+          className="proto-editor"
+          value={draft}
+          spellCheck={false}
+          onChange={(e) => onDraft(e.target.value)}
+          aria-label="protocol source"
+        />
+      ) : doc ? (
+        <MarkdownView html={doc.html} />
+      ) : (
+        <Loading what="the protocol" />
+      )}
+    </section>
+  );
+}
+
+/** One tab per protocol file, with its hash and what it needs. */
+function ProtocolTabs({
+  protocols,
+  current,
+  onPick,
+}: {
+  protocols: ProtocolSummary[];
+  current: string | null;
+  onPick: (id: string) => void;
+}) {
+  return (
+    <div className="proto-tabs">
+      {protocols.map((p) => (
+        <button
+          key={p.id}
+          type="button"
+          className="proto-tab"
+          aria-pressed={p.id === current}
+          onClick={() => onPick(p.id)}
+        >
+          {p.name}
+          <span className="dim mono"> @{shortSha(p.sha256)}</span>
+          {p.kind === 'orchestrator' ? <span className="tag">composes</span> : null}
+          {p.requires?.includes('bench') ? <span className="tag">needs a bench</span> : null}
+        </button>
+      ))}
     </div>
   );
 }
