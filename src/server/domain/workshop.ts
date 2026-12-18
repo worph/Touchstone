@@ -337,6 +337,132 @@ export interface CandidateInput {
 }
 
 /**
+ * The task's input hash now, and the same input hashed with the bare compose sha.
+ */
+function inputShas(
+  version: string,
+  legacy: string | undefined,
+  rest: string,
+): { inputSha: string; legacySha: string | undefined } {
+  return {
+    inputSha: sha256(`${version}|${rest}`),
+    legacySha: legacy === undefined ? undefined : sha256(`${legacy}|${rest}`),
+  };
+}
+
+/**
+ * What holds back a task of any kind: its memory, a proposal in flight, an open pull request.
+ *
+ * `legacySha` is the same input hashed with the bare compose sha, which is what every task
+ * remembered before 2026-12-16 was keyed by. Without it, widening the version to cover
+ * `seed/` would re-eligible every remembered task at once (`domain/subjectversion.ts`).
+ */
+function sharedReasons(input: CandidateInput, key: string, app: string, inputSha: string, legacySha?: string): string[] {
+  const reasons: string[] = [];
+  const mem = input.memory[key];
+  if (mem && (mem.input_sha === inputSha || (legacySha !== undefined && mem.input_sha === legacySha))) {
+    if (!mem.retry_after) {
+      reasons.push(`tried ${mem.last_attempt_at.slice(0, 10)} — ${mem.outcome.replace(/_/g, ' ')}; waits for the input to change`);
+    } else if (!input.now || Date.parse(mem.retry_after) > input.now.getTime()) {
+      reasons.push(`tried ${mem.last_attempt_at.slice(0, 10)} — ${mem.outcome.replace(/_/g, ' ')}; retries after ${mem.retry_after.slice(0, 10)}`);
+    }
+  }
+  if (input.active.has(key)) reasons.push('a proposal is already in flight');
+  if (input.openPrApps === null) reasons.push('open pull requests could not be read');
+  else if (input.openPrApps.has(app)) reasons.push('an open pull request already touches this app');
+  return reasons;
+}
+
+/** A subject with a non-compliant scoring verdict: the fix row, else null. */
+function fixRow(
+  input: CandidateInput,
+  s: SubjectState,
+  version: string,
+  legacy: string | undefined,
+  sortedStandards: string,
+): CandidateRow | null {
+  const nonCompliant = Object.entries(s.sections).some(
+    ([id, r]) => input.scoring.has(id) && r?.meta.status === 'done' && r.meta.verdict === 'non-compliant',
+  );
+  if (!nonCompliant) return null;
+  const app = s.label;
+  const key = taskKey('fix', s.name);
+  const { inputSha, legacySha } = inputShas(version, legacy, sortedStandards);
+  const reasons: string[] = [];
+  if (s.delisted) reasons.push('delisted');
+  if (s.standard !== 'current') reasons.push('verdict is not under the standard in force — audit first');
+  if (s.subject_version === 'changed') reasons.push('the app changed since its verdict — audit first');
+  reasons.push(...sharedReasons(input, key, app, inputSha, legacySha));
+  const critical = findingsOf(s.sections, input.scoring).filter((f) => f.severity === 'critical').length;
+  return {
+    task_key: key,
+    kind: 'fix',
+    label: `fix ${app}`,
+    app,
+    subject: s.name,
+    input_sha: inputSha,
+    eligible: reasons.length === 0,
+    reasons,
+    // critical count, then risk, then oldest verdict
+    rank: critical * 1e9 + s.risk * 1e3 + Math.min(999, s.age_days ?? 0),
+  };
+}
+
+/** A wholly compliant subject whose images are behind: the currency row, else null. */
+function currencyRow(input: CandidateInput, s: SubjectState, version: string, legacy: string | undefined): CandidateRow | null {
+  if (!input.currencySection) return null;
+  const allCompliant =
+    Object.keys(s.sections).some((id) => input.scoring.has(id)) &&
+    [...input.scoring].every((id) => {
+      const r = s.sections[id];
+      return r?.meta.status === 'done' && r.meta.verdict === 'compliant';
+    });
+  if (!allCompliant) return null;
+  const c = currencyOf(s.sections[input.currencySection]?.meta);
+  if (!c.behind) return null;
+  const app = s.label;
+  const key = taskKey('currency', s.name);
+  const { inputSha, legacySha } = inputShas(version, legacy, c.rowsSha);
+  const reasons: string[] = [];
+  if (s.delisted) reasons.push('delisted');
+  if (s.subject_version === 'changed') reasons.push('the app changed since its reading — audit first');
+  reasons.push(...sharedReasons(input, key, app, inputSha, legacySha));
+  return {
+    task_key: key,
+    kind: 'currency',
+    label: `update ${app}${c.latest ? ` to ${c.latest}` : ''}`,
+    app,
+    subject: s.name,
+    input_sha: inputSha,
+    eligible: reasons.length === 0,
+    reasons,
+    rank: c.worstDays,
+  };
+}
+
+function wishRow(input: CandidateInput, w: Wish): CandidateRow {
+  const key = taskKey('wish', w.file);
+  const reasons: string[] = [];
+  if (w.problem) reasons.push(w.problem);
+  if (input.offered?.has(w.name)) reasons.push(`a store already offers ${w.name}`);
+  else if (input.delisted?.has(w.name)) {
+    reasons.push(`${w.name} was delisted from a store — delete its archive on the Store page to let the workshop add it again`);
+  }
+  reasons.push(...sharedReasons(input, key, w.name, w.sha256));
+  return {
+    task_key: key,
+    kind: 'wish',
+    label: `add ${w.name}`,
+    app: w.name,
+    wish_file: w.file,
+    input_sha: w.sha256,
+    eligible: reasons.length === 0,
+    reasons,
+    rank: -(w.order ?? 100),
+  };
+}
+
+/**
  * Everything the workshop could pick for itself, with why each is or is not eligible.
  *
  * Ranked fix → currency → wish, and within each by the order docs/auto-app-pr.md §5.1 gives.
@@ -345,112 +471,14 @@ export interface CandidateInput {
 export function candidates(input: CandidateInput): CandidateRow[] {
   const rows: CandidateRow[] = [];
   const sortedStandards = [...input.standardShas].sort().join(',');
-
-  // `legacySha` is the same input hashed with the bare compose sha, which is what every task
-  // remembered before 2026-12-16 was keyed by. Without it, widening the version to cover
-  // `seed/` would re-eligible every remembered task at once (`domain/subjectversion.ts`).
-  const common = (key: string, app: string, inputSha: string, reasons: string[], legacySha?: string): void => {
-    const mem = input.memory[key];
-    if (mem && (mem.input_sha === inputSha || (legacySha !== undefined && mem.input_sha === legacySha))) {
-      if (!mem.retry_after) {
-        reasons.push(`tried ${mem.last_attempt_at.slice(0, 10)} — ${mem.outcome.replace(/_/g, ' ')}; waits for the input to change`);
-      } else if (!input.now || Date.parse(mem.retry_after) > input.now.getTime()) {
-        reasons.push(`tried ${mem.last_attempt_at.slice(0, 10)} — ${mem.outcome.replace(/_/g, ' ')}; retries after ${mem.retry_after.slice(0, 10)}`);
-      }
-    }
-    if (input.active.has(key)) reasons.push('a proposal is already in flight');
-    if (input.openPrApps === null) reasons.push('open pull requests could not be read');
-    else if (input.openPrApps.has(app)) reasons.push('an open pull request already touches this app');
-  };
-
   for (const s of input.subjects) {
     if (s.origin !== input.origin) continue;
-    const app = s.label;
-    const scoringSections = Object.entries(s.sections).filter(([id]) => input.scoring.has(id));
-    const nonCompliant = scoringSections.filter(([, r]) => r?.meta.status === 'done' && r.meta.verdict === 'non-compliant');
-    const allCompliant =
-      scoringSections.length > 0 &&
-      [...input.scoring].every((id) => {
-        const r = s.sections[id];
-        return r?.meta.status === 'done' && r.meta.verdict === 'compliant';
-      });
     const version = input.versions[s.name] ?? '';
     const legacy = version === '' || isLegacyVersion(version) ? undefined : composeHalf(version);
-
-    // fix
-    if (nonCompliant.length > 0) {
-      const key = taskKey('fix', s.name);
-      const inputSha = sha256(`${version}|${sortedStandards}`);
-      const legacySha = legacy === undefined ? undefined : sha256(`${legacy}|${sortedStandards}`);
-      const reasons: string[] = [];
-      if (s.delisted) reasons.push('delisted');
-      if (s.standard !== 'current') reasons.push('verdict is not under the standard in force — audit first');
-      if (s.subject_version === 'changed') reasons.push('the app changed since its verdict — audit first');
-      common(key, app, inputSha, reasons, legacySha);
-      const findings = findingsOf(s.sections, input.scoring);
-      const critical = findings.filter((f) => f.severity === 'critical').length;
-      rows.push({
-        task_key: key,
-        kind: 'fix',
-        label: `fix ${app}`,
-        app,
-        subject: s.name,
-        input_sha: inputSha,
-        eligible: reasons.length === 0,
-        reasons,
-        // critical count, then risk, then oldest verdict
-        rank: critical * 1e9 + s.risk * 1e3 + Math.min(999, s.age_days ?? 0),
-      });
-      continue;
-    }
-
-    // currency
-    if (input.currencySection && allCompliant) {
-      const reading = s.sections[input.currencySection];
-      const c = currencyOf(reading?.meta);
-      if (!c.behind) continue;
-      const key = taskKey('currency', s.name);
-      const inputSha = sha256(`${version}|${c.rowsSha}`);
-      const legacySha = legacy === undefined ? undefined : sha256(`${legacy}|${c.rowsSha}`);
-      const reasons: string[] = [];
-      if (s.delisted) reasons.push('delisted');
-      if (s.subject_version === 'changed') reasons.push('the app changed since its reading — audit first');
-      common(key, app, inputSha, reasons, legacySha);
-      rows.push({
-        task_key: key,
-        kind: 'currency',
-        label: `update ${app}${c.latest ? ` to ${c.latest}` : ''}`,
-        app,
-        subject: s.name,
-        input_sha: inputSha,
-        eligible: reasons.length === 0,
-        reasons,
-        rank: c.worstDays,
-      });
-    }
+    const row = fixRow(input, s, version, legacy, sortedStandards) ?? currencyRow(input, s, version, legacy);
+    if (row) rows.push(row);
   }
-
-  for (const w of input.wishes ?? []) {
-    const key = taskKey('wish', w.file);
-    const reasons: string[] = [];
-    if (w.problem) reasons.push(w.problem);
-    if (input.offered?.has(w.name)) reasons.push(`a store already offers ${w.name}`);
-    else if (input.delisted?.has(w.name)) {
-      reasons.push(`${w.name} was delisted from a store — delete its archive on the Store page to let the workshop add it again`);
-    }
-    common(key, w.name, w.sha256, reasons);
-    rows.push({
-      task_key: key,
-      kind: 'wish',
-      label: `add ${w.name}`,
-      app: w.name,
-      wish_file: w.file,
-      input_sha: w.sha256,
-      eligible: reasons.length === 0,
-      reasons,
-      rank: -(w.order ?? 100),
-    });
-  }
+  for (const w of input.wishes ?? []) rows.push(wishRow(input, w));
 
   const kindOrder: Record<ProposalKind, number> = { fix: 0, currency: 1, wish: 2 };
   return rows.sort(

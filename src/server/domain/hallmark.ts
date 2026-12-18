@@ -233,6 +233,49 @@ function rollUp(states: readonly StandardState[]): StandardState | undefined {
 }
 
 /**
+ * The scoring half of a row: the summed risk, and the time its age is measured from.
+ *
+ * Each platform's newest verdict counts, and the age anchor is the **oldest** of them: a fresh
+ * FOSS audit must not make a three-week-old Yundera verdict read as current, which is what
+ * "newest anywhere" did the moment two platforms both judged. A platform never audited at all
+ * has no verdict, so it cannot make the age undefined — the backlog and the empty cell say that.
+ */
+function scoredFold(
+  legs: Readonly<Record<Section, LegState>>,
+  ids: readonly Section[],
+): { risk: number; oldestPlatform: number | null } {
+  let risk = 0;
+  const newestByTarget = new Map<string, number>();
+  for (const id of ids) {
+    const done = legs[id]!.hallmark;
+    if (!done) continue;
+    // A section that measures rather than judges is invisible here, and both halves matter.
+    // Summing its risk would re-rank the Overview by something that is not non-compliance;
+    // letting it set `newestDone` would be worse — a cheap six-second reading would stamp the
+    // subject as freshly *audited*, and the age column is what an operator reads to know how
+    // stale a verdict is. `scores: false` is written by the executor onto the record, so this
+    // needs nothing but the frontmatter it already has.
+    if (done.meta.scores === false) continue;
+    risk += Number(done.meta.risk_score) || 0;
+    const t = assayTime(done.meta);
+    const target = String(done.meta.target ?? DEFAULT_TARGET);
+    if (t > (newestByTarget.get(target) ?? Number.NEGATIVE_INFINITY)) newestByTarget.set(target, t);
+  }
+  return { risk, oldestPlatform: newestByTarget.size > 0 ? Math.min(...newestByTarget.values()) : null };
+}
+
+/** `subject_version`, when the caller supplied versions and the archive can answer. */
+function versionField(
+  mine: readonly AssayRecord[],
+  versions: HallmarkOptions['versions'],
+  name: SubjectKey,
+): { subject_version?: SubjectVersionState } {
+  if (!versions) return {};
+  const v = subjectVersionOf(mine, versions[name]);
+  return v ? { subject_version: v } : {};
+}
+
+/**
  * Compose one subject's row.
  *
  * `SubjectState.static` / `.functional` hold the **current** record, so a blocked leg
@@ -259,14 +302,6 @@ export function subjectHallmark(
   const legs: Record<Section, LegState> = {};
   for (const id of ids) legs[id] = legState(mine, id);
 
-  let risk = 0;
-  /**
-   * Each platform's newest verdict. The row's age is the **oldest** of them: a fresh FOSS audit
-   * must not make a three-week-old Yundera verdict read as current, which is what "newest
-   * anywhere" did the moment two platforms both judged. A platform never audited at all is not
-   * in the map, so it cannot make the age undefined — the backlog and the empty cell say that.
-   */
-  const newestByTarget = new Map<string, number>();
   const current: Record<Section, AssayRecord | null> = {};
   const standardStates: StandardState[] = [];
   for (const id of ids) {
@@ -276,21 +311,8 @@ export function subjectHallmark(
       const standard = standardStateOf(state, options.standards);
       if (standard) standardStates.push(standard);
     }
-    const done = state.hallmark;
-    if (!done) continue;
-    // A section that measures rather than judges is invisible here, and both halves matter.
-    // Summing its risk would re-rank the Overview by something that is not non-compliance;
-    // letting it set `newestDone` would be worse — a cheap six-second reading would stamp the
-    // subject as freshly *audited*, and the age column is what an operator reads to know how
-    // stale a verdict is. `scores: false` is written by the executor onto the record, so this
-    // needs nothing but the frontmatter it already has.
-    if (done.meta.scores === false) continue;
-    risk += Number(done.meta.risk_score) || 0;
-    const t = assayTime(done.meta);
-    const target = String(done.meta.target ?? DEFAULT_TARGET);
-    if (t > (newestByTarget.get(target) ?? Number.NEGATIVE_INFINITY)) newestByTarget.set(target, t);
   }
-  const oldestPlatform = newestByTarget.size > 0 ? Math.min(...newestByTarget.values()) : null;
+  const { risk, oldestPlatform } = scoredFold(legs, ids);
 
   return {
     legs,
@@ -307,12 +329,7 @@ export function subjectHallmark(
       age_days:
         oldestPlatform === null ? null : Math.max(0, Math.floor((now - oldestPlatform) / DAY_MS)),
       ...(rollUp(standardStates) ? { standard: rollUp(standardStates) } : {}),
-      ...(options.versions
-        ? (() => {
-            const v = subjectVersionOf(mine, options.versions![name]);
-            return v ? { subject_version: v } : {};
-          })()
-        : {}),
+      ...versionField(mine, options.versions, name),
       // Only when true. An explicit `delisted: false` would be indistinguishable, to every
       // reader, from a row composed by a caller that never asked the question.
       ...(options.delisted?.includes(name) ? { delisted: true } : {}),

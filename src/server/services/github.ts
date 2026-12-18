@@ -415,24 +415,37 @@ export class GitHubClient {
     }
   }
 
+  /**
+   * The ref-write policy, checked before any request is sent: no ref is ever put; only
+   * `advanceBranch` updates one — the direct-delivery branch, by fast-forward; every other ref
+   * write comes through `refWrite`.
+   */
+  private assertRefWriteAllowed(
+    method: 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT',
+    path: string,
+    body: unknown,
+    door: 'own' | 'advance' | undefined,
+  ): void {
+    if (!/\/git\/refs?\b/.test(path) || method === 'GET') return;
+    if (method === 'PUT') throw new GitHubRefRefused('refusing to put a ref: this client never does');
+    if (method === 'PATCH') {
+      const own = this.opts.directBranch ? this.repoPath(`/git/refs/heads/${encodeBranch(this.opts.directBranch)}`) : null;
+      const b = body as { force?: unknown } | undefined;
+      if (door !== 'advance' || path !== own || b?.force !== false) {
+        throw new GitHubRefRefused('refusing to update a ref: only advanceBranch moves one, and only by fast-forward');
+      }
+      return;
+    }
+    if (door !== 'own') throw new GitHubRefRefused('ref writes go through refWrite');
+  }
+
   private async request<T = unknown>(
     method: 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT',
     path: string,
     body?: unknown,
     door?: 'own' | 'advance',
   ): Promise<T> {
-    if (/\/git\/refs?\b/.test(path) && method !== 'GET') {
-      if (method === 'PUT') throw new GitHubRefRefused('refusing to put a ref: this client never does');
-      if (method === 'PATCH') {
-        const own = this.opts.directBranch ? this.repoPath(`/git/refs/heads/${encodeBranch(this.opts.directBranch)}`) : null;
-        const b = body as { force?: unknown } | undefined;
-        if (door !== 'advance' || path !== own || b?.force !== false) {
-          throw new GitHubRefRefused('refusing to update a ref: only advanceBranch moves one, and only by fast-forward');
-        }
-      } else if (door !== 'own') {
-        throw new GitHubRefRefused('ref writes go through refWrite');
-      }
-    }
+    this.assertRefWriteAllowed(method, path, body, door);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.opts.timeoutMs ?? 30_000);
     const doFetch = this.opts.fetchImpl ?? fetch;
@@ -452,13 +465,7 @@ export class GitHubClient {
       if (res.status === 204) return undefined as T;
       const text = await res.text();
       if (!res.ok) {
-        let message = text.slice(0, 300);
-        try {
-          const j = JSON.parse(text) as { message?: string };
-          if (j.message) message = j.message;
-        } catch {
-          /* not JSON */
-        }
+        const message = errorMessageOf(text);
         throw new GitHubError(this.scrub(`GitHub ${method} ${path} → HTTP ${res.status}: ${message}`), res.status);
       }
       return (text ? JSON.parse(text) : undefined) as T;
@@ -497,6 +504,17 @@ export function mergeableOf(mergeable: boolean | null | undefined, state: string
     default:
       return 'unknown';
   }
+}
+
+/** GitHub's own `message` when an error body is its JSON, else the start of the body. */
+function errorMessageOf(text: string): string {
+  try {
+    const j = JSON.parse(text) as { message?: string };
+    if (j.message) return j.message;
+  } catch {
+    /* not JSON */
+  }
+  return text.slice(0, 300);
 }
 
 function checkSha(value: unknown, what: string): string {
