@@ -628,47 +628,54 @@ export class Runner {
 
     const ticket = this.openTicket(job, runId, agentSections);
 
-    const kb = await this.kbFor(agentSections);
+    // Closed on every way out, not only the one that reads it: a ticket left open by a busy
+    // agent or a throw would stay in the ledger until restart and shadow the next run of this
+    // subject in `liveFor`. Closing twice is a no-op, so the normal path below keeps its value.
+    try {
+      const kb = await this.kbFor(agentSections);
 
-    const prompt = this.promptFor({ job, store, appName, plan, agentSections, skipped, kb, ticket, benchHost, browserEndpoint });
+      const prompt = this.promptFor({ job, store, appName, plan, agentSections, skipped, kb, ticket, benchHost, browserEndpoint });
 
-    events.log({
-      level: 'info',
-      code: 'ASSAY_STARTED',
-      message: 'An audit has started',
-      subject: job.subject,
-      detail: {
+      events.log({
+        level: 'info',
+        code: 'ASSAY_STARTED',
+        message: 'An audit has started',
         subject: job.subject,
-        sections: runSections.map((s) => s.id),
-        try_n: job.try_n,
-        bench: benchHost ?? null,
-        browser: browserEndpoint ?? null,
-      },
-    });
+        detail: {
+          subject: job.subject,
+          sections: runSections.map((s) => s.id),
+          try_n: job.try_n,
+          bench: benchHost ?? null,
+          browser: browserEndpoint ?? null,
+        },
+      });
 
-    const outcome = await this.callWithRetry(prompt, job);
-    if (!outcome) return { kind: 'agent_busy' };
+      const outcome = await this.callWithRetry(prompt, job);
+      if (!outcome) return { kind: 'agent_busy' };
 
-    // Whatever the agent recorded, however the run ended. Closed before the outcome is
-    // examined precisely so a failure keeps what it established.
-    const flagged = ticket ? this.opts.ledger?.close(ticket.token) ?? null : null;
+      // Whatever the agent recorded, however the run ended. Closed before the outcome is
+      // examined precisely so a failure keeps what it established.
+      const flagged = ticket ? this.opts.ledger?.close(ticket.token) ?? null : null;
 
-    if (!outcome.ok) {
-      return this.fail(job, outcome, flagged, { sections: agentSections, skipped, reportsRoot, ...attempt });
+      if (!outcome.ok) {
+        return this.fail(job, outcome, flagged, { sections: agentSections, skipped, reportsRoot, ...attempt });
+      }
+
+      // ── the result ───────────────────────────────────────────────────────────────────────
+      const assays = this.agentAssays(outcome.report, {
+        origin,
+        attempt,
+        agentSections,
+        skipped,
+        held: { benchHost, benchBuild, browserEndpoint },
+        kb,
+        flagged,
+      });
+
+      return this.publish(job, [...assays, ...scriptAssays], reportsRoot, events);
+    } finally {
+      if (ticket) this.opts.ledger?.close(ticket.token);
     }
-
-    // ── the result ───────────────────────────────────────────────────────────────────────
-    const assays = this.agentAssays(outcome.report, {
-      origin,
-      attempt,
-      agentSections,
-      skipped,
-      held: { benchHost, benchBuild, browserEndpoint },
-      kb,
-      flagged,
-    });
-
-    return this.publish(job, [...assays, ...scriptAssays], reportsRoot, events);
   }
 
   /**
