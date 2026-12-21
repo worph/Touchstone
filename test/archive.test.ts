@@ -15,11 +15,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildIndex } from '../src/server/store/index.js';
-import { loadConfig } from '../src/server/store/config.js';
-import { SEVERITY_RANK } from '../src/shared/types.js';
 import { DATA_REPORTS, existsSync } from './helpers.js';
-import { promises as fs, readdirSync } from 'node:fs';
-import path from 'node:path';
+import { readdirSync } from 'node:fs';
 
 /**
  * These check the *imported* archive, which no longer has an importer: the directory exists
