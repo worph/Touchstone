@@ -795,7 +795,7 @@ n8n, which §9 explains.
 | `GET` | `/api/v1/events` | the log feed, filterable by level and category |
 | `GET` | `/api/v1/alerts` | open alerts for the Activity page |
 | `GET` | `/api/v1/trials` | the trials run so far, newest first |
-| `POST` | `/api/v1/trials` | audit a `repo@ref` without touching a hallmark — R11, §7 |
+| `POST` | `/api/v1/trials` | audit an app inside a store zip (`store_url` of a GitHub archive, or an `upload` session) without touching a hallmark — R11, §7 |
 | `GET` | `/api/v1/trials/:slug` | one trial, beside what the subject currently carries |
 | `POST` | `/api/v1/push/subscribe` | web-push subscription |
 
@@ -840,7 +840,7 @@ policy, not a source.
 
 ### Trials, and the line they do not cross — 2026-08-20
 
-`POST /trials` audits an arbitrary `repo@ref` and files the result under `data/trials/`, where
+`POST /trials` audits an app inside an arbitrary store zip and files the result under `data/trials/`, where
 the report index never looks (R11). It is **not** PR Review, and the distinction is the reason
 it survives the scope rule above: PR Review is an *orchestrator* — it decides when to run,
 applies GitHub labels, writes the PR comment and publishes. All of that stays in n8n. Touchstone

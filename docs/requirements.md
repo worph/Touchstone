@@ -131,7 +131,7 @@ designed to be able to carry those fields later without being rebuilt.
 own store to be testable before the PR is validated. That reopens the first half of this item:
 `Yundera/AppStore@main:Apps/` becomes a configured `origins:` entry rather than five hardcoded
 sites. It does **not** claim tenant-neutrality — a Yundera origin still ships as the default, and
-`DEFAULT_APPS` deliberately stays in code (`store/registry.ts:26-28` explains why: it is a copy of
+`DEFAULT_APPS` deliberately stays in code (`seedFor()` in `store/registry.ts` explains why: it is a copy of
 what n8n falls back to, and a difference in it is a difference in what the two systems audit).
 
 **The boundary, so this does not become the dropped feature.** §1.4 G drops `generic subject.kind,
