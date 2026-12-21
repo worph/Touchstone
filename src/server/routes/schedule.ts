@@ -12,7 +12,6 @@
  * mode answered rather than leaving the caller to assume.
  */
 
-import { asSubjectKey } from '../../shared/subject.js';
 import { resolveSubjectKey } from '../domain/subjects.js';
 import { SUBJECT_KEY_SEP, subjectName } from '../../shared/subject.js';
 

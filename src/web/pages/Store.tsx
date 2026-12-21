@@ -23,7 +23,6 @@ import { Link } from 'react-router-dom';
 
 import { subjectName } from '@shared/subject';
 import type { ScheduleResponse } from '@shared/schedule';
-import type { SubjectState } from '@shared/types';
 import DeleteSubjectButton from '../components/DeleteSubjectButton';
 import AuditControl from '../components/AuditControl';
 import { StatusLegend } from '../components/StatusCell';

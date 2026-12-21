@@ -42,7 +42,6 @@ import {
 } from './policy.js';
 import { DEFAULT_TARGET } from '../../shared/target.js';
 import {
-  lineOf,
   type LegacySubjectSchedule,
   type LineKey,
   type LineSchedule,

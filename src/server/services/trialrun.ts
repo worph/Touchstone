@@ -392,22 +392,10 @@ export async function enqueueTrial(
   if (!trials || !runner || !trialsRoot) {
     throw new Error('dispatchTrial called without trials, a runner or a trials root — check trialsReady first');
   }
-  const root = path.join(trialsRoot, spec.slug);
-
   // The trial's own copy, inside its own directory — so it is deleted with the trial and there
   // is no second lifetime to keep in step. Saved *before* the row exists, because a row whose
   // store is missing would advertise a URL that 404s at the bench.
   await saveStoreZip(trials.storeZipPath(spec.slug), spec.zip);
-
-  /**
-   * The address the bench fetches. Minted per trial, so Maison's in-process store cache — the
-   * one `functional.md` records having cost a day on 2026-08-20 — has never seen it and cannot
-   * serve an older copy. Pointing the bench at the caller's own URL would have reintroduced
-   * exactly that: a branch archive's URL is stable across pushes.
-   */
-  const benchStoreUrl = deps.publicBaseUrl
-    ? `${deps.publicBaseUrl.replace(/\/+$/, '')}/api/v1/trialstore/${spec.store_token}.zip`
-    : undefined;
 
   const record: TrialRecord = {
     slug: spec.slug,
@@ -474,6 +462,12 @@ export async function startTrial(deps: TrialRunDeps, slug: string, lease?: Lease
   // claim about the original store — which is why it does not read `record.apps_path`.
   const source = sourceOf(extractApp(zip, 'Apps', record.subject), 'Apps', record.subject);
 
+  /**
+   * The address the bench fetches. Minted per trial, so Maison's in-process store cache — the
+   * one `functional.md` records having cost a day on 2026-08-20 — has never seen it and cannot
+   * serve an older copy. Pointing the bench at the caller's own URL would have reintroduced
+   * exactly that: a branch archive's URL is stable across pushes.
+   */
   const benchStoreUrl =
     deps.publicBaseUrl && record.store_token
       ? `${deps.publicBaseUrl.replace(/\/+$/, '')}/api/v1/trialstore/${record.store_token}.zip`

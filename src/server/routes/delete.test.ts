@@ -15,7 +15,7 @@
  * the files and the run in flight.
  */
 
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify from 'fastify';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

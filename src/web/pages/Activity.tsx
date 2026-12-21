@@ -26,7 +26,6 @@ import {
   subscribePush,
 } from '../data/client';
 import { markSeen } from '../lib/badge';
-import { since } from '../lib/format';
 
 const REFRESH_MS = 10_000;
 

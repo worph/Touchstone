@@ -43,7 +43,7 @@ import type { Lease, Leases } from '../services/leases.js';
 import { sectionsOf, type ExecutorRef, type ProtocolSection, type ProtocolStore } from '../store/protocols.js';
 import type { KbStore } from '../store/kb.js';
 import type { RevisionStore } from '../store/revisions.js';
-import { coverageOf, type CanonicalRequirement, type RunLedger, type RunState } from '../services/ledger.js';
+import { coverageOf, type RunLedger, type RunState } from '../services/ledger.js';
 import type { EventLog } from '../services/events.js';
 import { liveWorld, resolveCapabilities } from './capabilities.js';
 import { callAgent, type AgentOptions, type AgentOutcome } from './agent.js';

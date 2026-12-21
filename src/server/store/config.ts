@@ -20,7 +20,6 @@ import YAML from 'yaml';
 
 import { DEFAULT_ORIGIN } from '../../shared/subject.js';
 import { DEFAULT_TARGET } from '../../shared/target.js';
-import type { Severity } from '../../shared/types.js';
 
 /** Repo root, resolved from this file so cwd never matters. */
 export const REPO_ROOT = fileURLToPath(new NodeURL('../../../', import.meta.url));
