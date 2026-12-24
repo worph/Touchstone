@@ -89,6 +89,10 @@ import { archiveUrlForCommit, extractApp, fetchStoreZip, packAppStore } from './
 
 /** How old the PR poll may be before a view of the workshop starts another. */
 const PR_FRESH_MS = 60_000;
+/** How long the list of apps with an open PR stands before a read asks GitHub again. */
+const OPEN_PRS_TTL_MS = 30 * 60_000;
+/** How long the candidate list may be reused by `slot()`, which every queue preview polls. */
+const CANDIDATES_TTL_MS = 15_000;
 
 /** Fast-forward attempts before a push gives up because the branch keeps moving. */
 const MAX_PUSH_ATTEMPTS = 3;
@@ -479,7 +483,7 @@ export class Workshop {
     const gh = this.gh;
     const origin = this.origin;
     if (!gh || !origin) return null;
-    if (!force && this.now().getTime() - this.openPrs.at < 30 * 60_000) return this.openPrs.apps;
+    if (!force && this.now().getTime() - this.openPrs.at < OPEN_PRS_TTL_MS) return this.openPrs.apps;
     try {
       this.openPrs = { apps: await gh.openPullApps(origin.apps_path), at: this.now().getTime() };
     } catch {
@@ -490,7 +494,7 @@ export class Workshop {
 
   async candidates(fresh = true): Promise<CandidateRow[]> {
     const now = this.now().getTime();
-    if (!fresh && this.candidateCache && now - this.candidateCache.at < 15_000) return this.candidateCache.rows;
+    if (!fresh && this.candidateCache && now - this.candidateCache.at < CANDIDATES_TTL_MS) return this.candidateCache.rows;
     const rows = await this.computeCandidates();
     this.candidateCache = { at: now, rows };
     return rows;

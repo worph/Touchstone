@@ -153,12 +153,6 @@ export interface SubjectRegistryOptions {
   /** Every store to read. Order is render order. */
   origins?: OriginEntry[];
   /**
-   * Which store this registry reads. Subjects come back as `<origin>~<name>` keys.
-   *
-   * One origin for now — a second is R10 step 3, and it turns `names` into a per-origin map.
-   */
-  origin?: string;
-  /**
    * A cold-start list for this origin, used only until the contents API answers once.
    *
    * The Yundera store's list is `DEFAULT_APPS` below and stays in code deliberately — see the

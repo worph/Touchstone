@@ -110,11 +110,11 @@ const SEVERITY_WORD: Record<Severity, string> = {
  * clean bill of health.
  */
 export function buildFixReport(input: FixReportInput): string | null {
-  const legs = input.sections;
-  if (legs.length === 0) return null;
+  const sections = input.sections;
+  if (sections.length === 0) return null;
 
   const findings = findingsOf(input);
-  const ref = legs.find((l) => l.meta.subject_ref)?.meta.subject_ref;
+  const ref = sections.find((s) => s.meta.subject_ref)?.meta.subject_ref;
   const repo = ref ? parseRef(ref) : null;
 
   const L: string[] = [
@@ -123,17 +123,17 @@ export function buildFixReport(input: FixReportInput): string | null {
     `You are fixing one app in ${repo ? `the ${repo.repo} app store` : 'the app store'} so that it passes Touchstone's conformance audit. ` +
       `Everything below was recorded by the audit itself; the evidence is quoted verbatim and is not a summary.`,
     '',
-    ...subjectLines(input.subject, legs, repo),
-    ...blockedLines(legs),
+    ...subjectLines(input.subject, sections, repo),
+    ...blockedLines(sections),
     ...RULES_OF_ENGAGEMENT,
     ...findingLines(findings),
-    ...behaviourLines(legs),
-    ...readingLines(legs),
-    ...groundLines(legs),
+    ...behaviourLines(sections),
+    ...readingLines(sections),
+    ...groundLines(sections),
     ...acceptanceLines(findings),
     '---',
     '',
-    `Composed by Touchstone from ${legs.map((l) => `\`${l.path}\``).join(' and ')}. ` +
+    `Composed by Touchstone from ${sections.map((s) => `\`${s.path}\``).join(' and ')}. ` +
       'Those files are the full audit, including the passing evidence summarised above.',
     '',
   ];
@@ -142,16 +142,16 @@ export function buildFixReport(input: FixReportInput): string | null {
 }
 
 // ── the facts a change needs before it is safe to make ────────────────────────────────
-function subjectLines(subject: string, legs: FixReportSection[], repo: Repo | null): string[] {
+function subjectLines(subject: string, sections: FixReportSection[], repo: Repo | null): string[] {
   const L: string[] = ['## The subject', '', `- **App** \`${subject}\``];
   if (repo) {
     L.push(`- **Repository** \`${repo.repo}\` at ref \`${repo.ref}\``);
     L.push(`- **Path** \`${repo.path}\` — \`${repo.path}/docker-compose.yml\` is the file most findings are about`);
   }
-  for (const leg of legs) L.push(sectionFact(leg.meta));
-  const images = legs.flatMap((l) => l.meta.images ?? []);
+  for (const section of sections) L.push(sectionFact(section.meta));
+  const images = sections.flatMap((s) => s.meta.images ?? []);
   if (images.length > 0) L.push(`- **Images** ${images.map((i) => `\`${i}\``).join(', ')}`);
-  const commit = legs.find((l) => l.meta.commit)?.meta.commit;
+  const commit = sections.find((s) => s.meta.commit)?.meta.commit;
   if (commit) L.push(`- **Commit audited** \`${commit}\``);
   L.push('');
   return L;
@@ -177,11 +177,11 @@ function sectionFact(m: AssayMeta): string {
 
 // A blocked section is a statement about the environment, and saying so here stops a reader
 // from concluding that the part of the app it covers was checked and found fine. Invariant 4.
-function blockedLines(legs: FixReportSection[]): string[] {
-  return legs
-    .filter((l) => l.meta.status === 'blocked')
-    .flatMap((leg) => [
-      `> The ${leg.meta.section} section could not run (\`${leg.meta.blocked_reason ?? 'unknown'}\`). That is a fact about ` +
+function blockedLines(sections: FixReportSection[]): string[] {
+  return sections
+    .filter((s) => s.meta.status === 'blocked')
+    .flatMap((section) => [
+      `> The ${section.meta.section} section could not run (\`${section.meta.blocked_reason ?? 'unknown'}\`). That is a fact about ` +
         `Touchstone's environment, not about this app: nothing below covers what that section would have checked.`,
       '',
     ]);
@@ -242,13 +242,13 @@ function findingBlock(f: Finding, n: number): string[] {
 }
 
 // ── what the audit exercised, for the sections that have a phase plan ─────────────────
-function behaviourLines(legs: FixReportSection[]): string[] {
+function behaviourLines(sections: FixReportSection[]): string[] {
   const L: string[] = [];
-  for (const leg of legs) {
-    const phases = leg.meta.phases ?? [];
+  for (const section of sections) {
+    const phases = section.meta.phases ?? [];
     if (phases.length === 0) continue;
-    const bad = failedPhases(leg.meta);
-    L.push(`## Behaviour — ${leg.meta.section}`);
+    const bad = failedPhases(section.meta);
+    L.push(`## Behaviour — ${section.meta.section}`);
     L.push('');
     if (bad.length === 0) {
       L.push(
@@ -275,9 +275,9 @@ function behaviourLines(legs: FixReportSection[]): string[] {
 // same. It is here because it is the most immediately actionable thing in the document,
 // and because the brief only ever quotes what was recorded — these numbers were measured,
 // not proposed.
-function readingLines(legs: FixReportSection[]): string[] {
+function readingLines(sections: FixReportSection[]): string[] {
   const L: string[] = [];
-  const readings = legs.filter((l) => l.meta.scores === false && l.meta.status === 'done');
+  const readings = sections.filter((s) => s.meta.scores === false && s.meta.status === 'done');
   for (const reading of readings) {
     const state = reading.meta.badge_state;
     if (state !== 'warn' && state !== 'bad') continue;
@@ -301,10 +301,10 @@ function readingLines(legs: FixReportSection[]): string[] {
 }
 
 // ── the ground that must not move ─────────────────────────────────────────────────────
-function groundLines(legs: FixReportSection[]): string[] {
+function groundLines(sections: FixReportSection[]): string[] {
   const L: string[] = [];
-  const passing = legs.flatMap((l) => (l.meta.requirements ?? []).filter((r) => r.verdict === 'pass'));
-  const unverified = legs.flatMap((l) => (l.meta.requirements ?? []).filter((r) => r.verdict === 'unverified'));
+  const passing = sections.flatMap((s) => (s.meta.requirements ?? []).filter((r) => r.verdict === 'pass'));
+  const unverified = sections.flatMap((s) => (s.meta.requirements ?? []).filter((r) => r.verdict === 'unverified'));
   if (passing.length > 0) {
     L.push(`## Already passing — do not regress (${passing.length})`);
     L.push('');
