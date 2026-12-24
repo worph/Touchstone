@@ -35,6 +35,7 @@ import {
   type ProposalPr,
   type ProposalSummary,
   type WishBucket,
+  type WishRow,
   type WorkshopView,
 } from '@shared/workshop';
 import { ErrorState, Loading, Notice } from '../components/Ui';
@@ -546,41 +547,67 @@ function Wishlist({ v, onAct }: { v: WorkshopView; onAct: (w: () => Promise<unkn
         <div className="act-quiet">Nothing {BUCKET_WORD[filter as WishBucket].toLowerCase()}.</div>
       ) : (
         <div className="env">
-          {shown.map(({ w, bucket, pos }) => {
-            const c = candidate.get(w.file);
-            const why = bucket === 'waiting' && c && !c.eligible ? c.reasons[0] : undefined;
-            return (
-              <div key={w.file} className="env-row auto-row wish-row" data-bucket={bucket}>
-                <span className="auto-pos" title={pos ? `Place in the workshop's queue` : undefined}>
-                  {pos ? `#${pos}` : ''}
-                </span>
-                <span className="env-name">{w.name || w.file}</span>
-                <span className="env-status">
-                  <span className="wish-dot" aria-hidden="true" /> {bucket === 'waiting' && w.memory ? 'due again' : wishStatus(w)}
-                </span>
-                <span className="env-note">
-                  <code>{w.file}</code> · {w.image}
-                  {w.problem ? ` — ${w.problem}` : ''}
-                  {why ? ` — ${why}` : ''}
-                  {w.memory ? ` — tried ${since(w.memory.last_attempt_at)}` : ''}
-                  {w.memory && bucket === 'waiting' && w.memory.input_sha !== w.sha256 ? ' (the wish file changed since)' : ''}
-                  {w.memory && bucket === 'waiting' ? ` — last time ${w.memory.outcome.replace(/_/g, ' ')}` : ''}
-                  {w.memory?.retry_after && bucket === 'blocked' ? `, again ${until(w.memory.retry_after)}` : ''}
-                  {w.memory?.reason ? <>: <Reason text={w.memory.reason} /></> : null}
-                </span>
-                <span className="auto-flag">
-                  {w.memory && bucket === 'blocked' ? (
-                    <button className="btn btn--sm" type="button" title={RETRY_TITLE} onClick={() => void onAct(() => forgetTask(`wish:${w.file}`))}>
-                      Retry
-                    </button>
-                  ) : null}
-                </span>
-              </div>
-            );
-          })}
+          {shown.map(({ w, bucket, pos }) => (
+            <WishLine key={w.file} w={w} bucket={bucket} pos={pos} candidate={candidate.get(w.file)} onAct={onAct} />
+          ))}
         </div>
       )}
     </section>
+  );
+}
+
+/** What follows the image on a wish's line: what is wrong with it, and how the last try went. */
+function wishNote(w: WishRow, bucket: WishBucket, why: string | undefined): string {
+  let note = '';
+  if (w.problem) note += ` — ${w.problem}`;
+  if (why) note += ` — ${why}`;
+  if (!w.memory) return note;
+
+  note += ` — tried ${since(w.memory.last_attempt_at)}`;
+  if (bucket === 'waiting') {
+    if (w.memory.input_sha !== w.sha256) note += ' (the wish file changed since)';
+    note += ` — last time ${w.memory.outcome.replace(/_/g, ' ')}`;
+  }
+  if (bucket === 'blocked' && w.memory.retry_after) note += `, again ${until(w.memory.retry_after)}`;
+  return note;
+}
+
+function WishLine({
+  w,
+  bucket,
+  pos,
+  candidate: c,
+  onAct,
+}: {
+  w: WishRow;
+  bucket: WishBucket;
+  pos: number | undefined;
+  candidate: CandidateRow | undefined;
+  onAct: (w: () => Promise<unknown>) => Promise<void>;
+}) {
+  const why = bucket === 'waiting' && c && !c.eligible ? c.reasons[0] : undefined;
+  return (
+    <div className="env-row auto-row wish-row" data-bucket={bucket}>
+      <span className="auto-pos" title={pos ? `Place in the workshop's queue` : undefined}>
+        {pos ? `#${pos}` : ''}
+      </span>
+      <span className="env-name">{w.name || w.file}</span>
+      <span className="env-status">
+        <span className="wish-dot" aria-hidden="true" /> {bucket === 'waiting' && w.memory ? 'due again' : wishStatus(w)}
+      </span>
+      <span className="env-note">
+        <code>{w.file}</code> · {w.image}
+        {wishNote(w, bucket, why)}
+        {w.memory?.reason ? <>: <Reason text={w.memory.reason} /></> : null}
+      </span>
+      <span className="auto-flag">
+        {w.memory && bucket === 'blocked' ? (
+          <button className="btn btn--sm" type="button" title={RETRY_TITLE} onClick={() => void onAct(() => forgetTask(`wish:${w.file}`))}>
+            Retry
+          </button>
+        ) : null}
+      </span>
+    </div>
   );
 }
 
@@ -612,78 +639,113 @@ function ProposalTable({
           </thead>
           <tbody>
             {rows.map((p) => (
-              <tr key={p.id} data-running={p.state === 'authoring' || undefined}>
-                <td>
-                  <Link className="row-link" to={`/workshop/${p.id}`}>
-                    {p.app}
-                  </Link>
-                  {p.reason && !ACTIVE.has(p.state) ? <div className="trial-why trial-why--tight">{p.reason}</div> : null}
-                </td>
-                <td className="dim">
-                  {KIND_WORD[p.kind]}
-                  {p.major ? ' · major' : ''}
-                  {p.class === 'idle' ? ' · picked' : ''}
-                </td>
-                <td>
-                  {p.pr ? (
-                    <>
-                      <a href={p.pr.url} target="_blank" rel="noreferrer">
-                        #{p.pr.number} {STATE_WORD[p.state]}
-                      </a>
-                      {p.state === 'submitted' ? <MergeableChip pr={p.pr} /> : null}
-                    </>
-                  ) : (
-                    <>
-                      {STATE_WORD[p.state]}
-                      <PushedChip p={p} />
-                    </>
-                  )}
-                </td>
-                <td className="col-num">
-                  {p.round}/{p.max_rounds}
-                </td>
-                <td className="col-num dim">{p.diff ? `+${p.diff.added} ~${p.diff.modified} −${p.diff.deleted}` : '—'}</td>
-                <td className="col-num dim">{since(p.asked_at)}</td>
-                <td className="col-action" style={{ whiteSpace: 'nowrap' }}>
-                  {p.state === 'ready' ? (
-                    <button
-                      className="btn btn--sm"
-                      type="button"
-                      disabled={!quotaAllowed}
-                      title={
-                        !quotaAllowed
-                          ? 'The daily quota is spent'
-                          : delivery.mode === 'push'
-                            ? `Push it to ${delivery.branch}, unreviewed`
-                            : 'Open the pull request on GitHub'
-                      }
-                      onClick={() => void onAct(() => submit(p.id, p.app, delivery))}
-                    >
-                      {submitWord(delivery)}
-                    </button>
-                  ) : null}{' '}
-                  {p.state === 'merged' && p.delivered && !p.delivered.reverted ? (
-                    <button
-                      className="btn btn--sm"
-                      type="button"
-                      title={`Put ${p.app} back as it was before this push`}
-                      onClick={() => void onAct(() => revert(p.id, p.app, p.delivered!.branch))}
-                    >
-                      Revert
-                    </button>
-                  ) : null}{' '}
-                  {['queued', 'revising', 'validating', 'ready'].includes(p.state) ? (
-                    <button className="btn btn--sm" type="button" title="Throw it away; charges the task nothing" onClick={() => void onAct(() => discardProposal(p.id))}>
-                      Discard
-                    </button>
-                  ) : null}
-                </td>
-              </tr>
+              <ProposalRow key={p.id} p={p} onAct={onAct} quotaAllowed={quotaAllowed} delivery={delivery} />
             ))}
           </tbody>
         </table>
       </div>
     </div>
+  );
+}
+
+function ProposalRow({
+  p,
+  onAct,
+  quotaAllowed,
+  delivery,
+}: {
+  p: ProposalSummary;
+  onAct: (w: () => Promise<unknown>) => Promise<void>;
+  quotaAllowed: boolean;
+  delivery: Delivery;
+}) {
+  return (
+    <tr data-running={p.state === 'authoring' || undefined}>
+      <td>
+        <Link className="row-link" to={`/workshop/${p.id}`}>
+          {p.app}
+        </Link>
+        {p.reason && !ACTIVE.has(p.state) ? <div className="trial-why trial-why--tight">{p.reason}</div> : null}
+      </td>
+      <td className="dim">
+        {KIND_WORD[p.kind]}
+        {p.major ? ' · major' : ''}
+        {p.class === 'idle' ? ' · picked' : ''}
+      </td>
+      <td>
+        {p.pr ? (
+          <>
+            <a href={p.pr.url} target="_blank" rel="noreferrer">
+              #{p.pr.number} {STATE_WORD[p.state]}
+            </a>
+            {p.state === 'submitted' ? <MergeableChip pr={p.pr} /> : null}
+          </>
+        ) : (
+          <>
+            {STATE_WORD[p.state]}
+            <PushedChip p={p} />
+          </>
+        )}
+      </td>
+      <td className="col-num">
+        {p.round}/{p.max_rounds}
+      </td>
+      <td className="col-num dim">{p.diff ? `+${p.diff.added} ~${p.diff.modified} −${p.diff.deleted}` : '—'}</td>
+      <td className="col-num dim">{since(p.asked_at)}</td>
+      <td className="col-action" style={{ whiteSpace: 'nowrap' }}>
+        <ProposalRowActions p={p} onAct={onAct} quotaAllowed={quotaAllowed} delivery={delivery} />
+      </td>
+    </tr>
+  );
+}
+
+/** The verbs a proposal still takes in the state it is in: submit, revert, discard. */
+function ProposalRowActions({
+  p,
+  onAct,
+  quotaAllowed,
+  delivery,
+}: {
+  p: ProposalSummary;
+  onAct: (w: () => Promise<unknown>) => Promise<void>;
+  quotaAllowed: boolean;
+  delivery: Delivery;
+}) {
+  return (
+    <>
+      {p.state === 'ready' ? (
+        <button
+          className="btn btn--sm"
+          type="button"
+          disabled={!quotaAllowed}
+          title={
+            !quotaAllowed
+              ? 'The daily quota is spent'
+              : delivery.mode === 'push'
+                ? `Push it to ${delivery.branch}, unreviewed`
+                : 'Open the pull request on GitHub'
+          }
+          onClick={() => void onAct(() => submit(p.id, p.app, delivery))}
+        >
+          {submitWord(delivery)}
+        </button>
+      ) : null}{' '}
+      {p.state === 'merged' && p.delivered && !p.delivered.reverted ? (
+        <button
+          className="btn btn--sm"
+          type="button"
+          title={`Put ${p.app} back as it was before this push`}
+          onClick={() => void onAct(() => revert(p.id, p.app, p.delivered!.branch))}
+        >
+          Revert
+        </button>
+      ) : null}{' '}
+      {['queued', 'revising', 'validating', 'ready'].includes(p.state) ? (
+        <button className="btn btn--sm" type="button" title="Throw it away; charges the task nothing" onClick={() => void onAct(() => discardProposal(p.id))}>
+          Discard
+        </button>
+      ) : null}
+    </>
   );
 }
 

@@ -64,7 +64,15 @@
 import { standardLabel } from '../../shared/standard.js';
 import { blockedReasonClause, outcomeClause, type EventLevel, type EventRecord } from '../../shared/activity.js';
 import { lineDiff, type Diff } from '../../shared/linediff.js';
-import { WISH_BUCKETS, wishBucket, wishStatus, type WishBucket } from '../../shared/workshop.js';
+import {
+  WISH_BUCKETS,
+  wishBucket,
+  wishStatus,
+  type ProposalSummary,
+  type WishBucket,
+  type WishRow,
+  type WorkshopView,
+} from '../../shared/workshop.js';
 import type { Revision } from '../../shared/standard.js';
 import {
   asSubjectKey,
@@ -171,7 +179,7 @@ export interface ChatToolContext {
    * GitHub identity, and this registry is also served by an MCP surface that authenticates
    * nobody (docs/auto-app-pr.md §10).
    */
-  workshop?: { view(): Promise<import('../../shared/workshop.js').WorkshopView> };
+  workshop?: { view(): Promise<WorkshopView> };
 }
 
 export interface ChatToolResult {
@@ -483,6 +491,255 @@ function renderDiff(diff: Diff): string {
   return out.join('\n');
 }
 
+/** One audit in flight, and how far its ledger has got. */
+function runningLine(run: ReturnType<Runner['status']>['runs'][number], ledger?: RunLedger): string {
+  const live = ledger?.liveFor(run.id);
+  const cov = live ? coverageOf(live.requirements) : null;
+  return (
+    `Running: ${run.subject}${run.target ? ` on ${run.target}` : ''}${run.sections?.length ? ` (${run.sections.join(' + ')})` : ''}, started ${run.started_at}` +
+      (cov ? ` — ${cov.verified} of ${cov.applicable} requirements settled so far.` : '.')
+  );
+}
+
+/**
+ * One line per pool. Reported off the demo pool alone, a second platform's outage was
+ * invisible to every question the chat can be asked about whether auditing is working.
+ */
+function poolLines(targets: Targets): string[] {
+  const lines: string[] = [];
+  for (const pool of targets.health()) {
+    if (pool.total === 0) continue;
+    const rows = targets.list().filter((b) => b.target === pool.id);
+    lines.push(
+      `${pool.label} pool: ${pool.leasable} of ${pool.total} usable — ` +
+        rows.map((b) => `${b.name} ${b.status}`).join(', ') +
+        '.',
+      // When it changes, not only what it is. A turn that reports "0 of 2 usable" and
+      // stops there leaves the operator with no next step and no time to wait for.
+      `${pool.window}.`,
+    );
+  }
+  return lines;
+}
+
+/** Why a name the registry does not offer cannot be audited, and what to do instead. */
+function notOffered(ctx: ChatToolContext, subject: string): ChatToolResult {
+  // A delisted app is absent from `known` on purpose, so without this the refusal
+  // would be "no such subject" — which reads as a misspelling and sends the turn
+  // hunting for one that does not exist.
+  const gone = resolveSubjectKey(subject, ctx.registry?.delisted() ?? []);
+  if (gone.kind === 'ok') {
+    return failed(
+      `${subjectName(gone.key)} is delisted — the store no longer offers it, so there is nothing to fetch and audit. Its existing reports are still readable with get_subject and get_report. Nothing was started.`,
+    );
+  }
+  // Naming the trial route here is the whole point of the sentence. An audit is about
+  // an app **the store offers** — that is what makes it a hallmark — so a name the
+  // registry does not know is genuinely un-auditable, and a refusal that stopped at
+  // "call list_subjects" read as "you misspelled it" and sent the caller looking for a
+  // spelling that does not exist. The question behind it is usually the other one:
+  // files that are not in a store yet, which is what a trial is for.
+  return failed(
+    `There is no subject called "${subject}". Call list_subjects to see the names. An audit is only ever of an app a configured store offers; to check files that are not in a store yet — a new app, or a fix you have not pushed — use open_trial and run_trial instead.`,
+  );
+}
+
+/** Where a request landed in the line; nothing to say when it started at once. */
+function queuePlace(placed?: { started: boolean; position?: number }): string {
+  if (placed?.started) return '';
+  return placed?.position && placed.position > 1
+    ? ` It is number ${placed.position} in the queue.`
+    : ' It runs as soon as the agent is free.';
+}
+
+/**
+ * Guarded twice over: a rig may hand the chat a runner without this method, and a
+ * forecast that cannot be made must never cost the operator the fact that it was queued.
+ */
+async function forecastOf(runner: Runner): Promise<Forecast | null> {
+  try {
+    return (await runner.forecast?.()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The reply to a request, qualified by which sections could run on the world as it stands. */
+function forecastReply(
+  ctx: ChatToolContext,
+  key: SubjectKey,
+  verb: string,
+  headline: string,
+  forecast: Forecast,
+): ChatToolResult {
+  if (forecast.noProtocol) {
+    return ok(
+      `${verb} ${subjectName(key)}, but there is no protocol on disk to audit against, so the run will stop without writing anything.`,
+    );
+  }
+
+  // Every reason names the same condition once, so a run blocked on two things does not
+  // read as two outages.
+  const why = [...new Set(forecast.blocked.map((b) => blockedReasonClause(b.reason)))].join(' and ');
+  // The window of whichever pools are empty — naming the demo pool's countdown while the
+  // FOSS line is the one that is held tells the operator to wait for the wrong thing.
+  const window = (ctx.targets?.windows() ?? [])
+    .filter((p) => p.leasable === 0)
+    .map((p) => p.window)
+    .join('; ');
+  const because = window ? `${why} (${window})` : why;
+
+  if (forecast.run.length === 0) {
+    return ok(
+      `${verb} ${subjectName(key)}, but on the world as it stands no section could run — ${because}. ` +
+        'The request stays in the queue and holds it: nothing behind it starts either, and nothing dispatches until that is fixed. ' +
+        'It costs the app neither a try nor its place in the backlog.',
+    );
+  }
+  if (forecast.blocked.length === 0) {
+    return ok(`${headline} On the world as it stands, every section would run — ${list(forecast.run)}.`);
+  }
+  return ok(
+    `${headline} On the world as it stands, ${list(forecast.run)} would run and ${list(forecast.blocked.map((b) => b.section))} would be recorded blocked — ${because}. ` +
+      `That costs ${subjectName(key)} nothing and is not a statement about the app, but a blocked section is NOT retried automatically: once that is fixed, ask for it again. ` +
+      'The runner re-checks at dispatch, so this is a forecast rather than a promise — get_status reports what it settled on.',
+  );
+}
+
+/**
+ * Two archives, and only one of them is *the* archive.
+ *
+ * A trial's reports live where the report index never looks — that is the whole point of
+ * a trial — so reading one means opening its own tree. Without this branch the loop
+ * breaks exactly where it matters: you can see *that* your change still fails something
+ * and not *why*, which sends you back to the filesystem the tools exist to replace.
+ */
+async function reportSource(
+  ctx: ChatToolContext,
+  trial: string,
+  subject: string,
+): Promise<{ store: AssayStore; key: SubjectKey; records: readonly AssayRecord[] } | ChatToolResult> {
+  if (trial) {
+    const deps = ctx.trials;
+    const row = deps?.trials?.get(trial);
+    if (!deps?.trialsRoot || !row) return failed(`There is no trial called "${trial}".`);
+    const index = await trialIndex(deps.trialsRoot, row.slug);
+    return { store: index, key: asSubjectKey(`${row.slug}~${row.subject}`), records: index.all() };
+  }
+  const found = locate(ctx, subject);
+  if ('text' in found) return found;
+  if (!ctx.store) return failed('There is no archive wired up, so no report can be read.');
+  return { store: ctx.store, key: found.key, records: found.records };
+}
+
+/** The store repo a trial's files are judged as: the one asked for, else the app's own, else the first store. */
+function judgedRepo(ctx: ChatToolContext, asked: string, known: SubjectKey | undefined): string {
+  // Nominal, and the rubric leans on it: `static.md` requires asset URLs point at
+  // `<repo>@main` and reads that repo's CONTRIBUTING.md as the definition of every item.
+  // Nothing is fetched from it for the app's own content. The fallback for an app no store
+  // has is this installation's first store — the same anchor `rubricRepo` will pick when
+  // the trial runs, so the session cannot promise one repo and be judged against another.
+  return (
+    asked ||
+    (known ? ctx.originRepo?.(subjectOrigin(known)) : undefined) ||
+    ctx.trials?.origins?.[0]?.repo ||
+    ctx.originRepo?.(DEFAULT_ORIGIN) ||
+    ''
+  );
+}
+
+/** One due app: its place, why it is due, and which try this would be. */
+function backlogRow(row: Awaited<ReturnType<Scheduler['previewQueue']>>[number]): string {
+  return (
+    `  ${row.position}. ${subjectName(row.subject)} — ` +
+      // `never` already says it; repeating the state as well reads as a stutter.
+      (row.days === undefined
+        ? 'never audited'
+        : `${row.state}, ${row.days} day(s) since its last`) +
+      (row.try_n > 1 ? `, try ${row.try_n}` : '') +
+      (row.tier === 'changed' && row.days !== undefined ? ' — changed in the store' : '') +
+      (row.tier === 'standard' ? ' — only the standard moved (filler)' : '') +
+      '.'
+  );
+}
+
+/** `find`/`replace`: the rubric with one passage rewritten, or why that passage will not do. */
+function replacePassage(current: string, input: Record<string, unknown>): string | ChatToolResult {
+  const find = String(input.find);
+  if (find === '') return failed('`find` is empty. Copy the passage to rewrite out of get_protocol.');
+  if (typeof input.replace !== 'string') {
+    return failed('`find` needs a `replace` — pass an empty string to delete the passage.');
+  }
+  const hits = current.split(find).length - 1;
+  if (hits === 0) {
+    return failed(
+      'That passage is not in the protocol as written. Read it with get_protocol and copy the text exactly, whitespace included.',
+    );
+  }
+  if (hits > 1) {
+    return failed(`That passage appears ${hits} times, so it does not say which one to change. Include enough surrounding text to make it unique.`);
+  }
+  return current.replace(find, String(input.replace));
+}
+
+/** `body`: the whole rubric rewritten, or why that text cannot stand in for it. */
+function replaceBody(current: string, input: Record<string, unknown>): string | ChatToolResult {
+  const next = String(input.body);
+  if (next.trim() === '') return failed('The protocol body cannot be empty — that would grade every app against nothing.');
+  if (next.trimStart().startsWith('---')) {
+    // The frontmatter belongs to the file and is carried over as bytes; a body that
+    // opens with one is either a paste of the whole file or an attempt to set fields
+    // this path deliberately cannot set.
+    return failed('Send the prose only — the frontmatter block is the file\'s and is kept as it is.');
+  }
+  if (next.length * 2 < current.length && input.allow_shrink !== true) {
+    return failed(
+      `That body is ${next.length} characters against the current ${current.length} — more than half the rubric would be gone. ` +
+        'If that is meant, say what is being removed and pass allow_shrink: true.',
+    );
+  }
+  return next;
+}
+
+/** The prose an `edit_protocol` call asks for, by whichever of its two shapes was used. */
+function editedBody(current: string, input: Record<string, unknown>): string | ChatToolResult {
+  const hasAnchor = typeof input.find === 'string';
+  const hasBody = typeof input.body === 'string';
+  if (hasAnchor && hasBody) {
+    return failed('Give either find/replace or body, not both — they are two ways of saying what the new text is.');
+  }
+  if (hasAnchor) return replacePassage(current, input);
+  if (hasBody) return replaceBody(current, input);
+  return failed('Nothing to change: give find/replace for one passage, or body for the whole section.');
+}
+
+function githubLine(github: WorkshopView['github']): string {
+  return `GitHub: ${github.state}${github.login ? ` as ${github.login}` : ''}${github.problems.length ? ` — ${github.problems.join('; ')}` : ''}.`;
+}
+
+function quotaLine(v: WorkshopView): string {
+  return `Armed: ${v.armed ? 'yes' : 'no'}. Quota: ${v.prs_per_day} a day, ${v.quota.opened_last_24h} opened in the last 24h${v.quota.allowed ? ', a slot is free' : v.quota.next_slot_at ? `, next slot ${v.quota.next_slot_at}` : ''}.`;
+}
+
+function proposalLine(p: ProposalSummary): string {
+  return `  ${p.id} ${p.kind} ${p.app}: ${p.state}${p.round > 1 ? ` (round ${p.round})` : ''}${p.pr ? ` — PR #${p.pr.number} ${p.pr.url}` : ''}${p.reason ? ` — ${p.reason}` : ''}`;
+}
+
+/** How many wishes stand in each bucket — the same count line the Workshop page shows. */
+function wishCounts(v: WorkshopView): string {
+  const activeWish = new Set(v.proposals.filter((p) => ACTIVE_STATES.includes(p.state) && p.wish_file).map((p) => p.wish_file!));
+  const counts = new Map<WishBucket, number>();
+  for (const w of v.wishlist) {
+    const b = wishBucket(w, activeWish.has(w.file));
+    counts.set(b, (counts.get(b) ?? 0) + 1);
+  }
+  return `Wishlist: ${WISH_BUCKETS.map((b) => `${counts.get(b) ?? 0} ${b.replace('_', ' ')}`).join(', ')}`;
+}
+
+function wishLine(w: WishRow): string {
+  return `  ${w.file} → ${w.name}${w.problem ? ` — ${w.problem}` : ''}${!w.problem && (w.offered || w.delisted) ? ` — ${wishStatus(w)}` : ''}${w.memory ? ` — last tried ${w.memory.last_attempt_at.slice(0, 10)}: ${w.memory.outcome}${w.memory.reason ? ` (${w.memory.reason})` : ''}` : ''}`;
+}
+
 export const CHAT_TOOLS: ChatTool[] = [
   {
     name: 'list_subjects',
@@ -576,14 +833,7 @@ export const CHAT_TOOLS: ChatTool[] = [
       if (status && status.runs.length > 0) {
         // One line per run: several go at once, one per free (bench, browser) pair, and the
         // same app may be running on both platforms.
-        for (const run of status.runs) {
-          const live = ctx.ledger?.liveFor(run.id);
-          const cov = live ? coverageOf(live.requirements) : null;
-          lines.push(
-            `Running: ${run.subject}${run.target ? ` on ${run.target}` : ''}${run.sections?.length ? ` (${run.sections.join(' + ')})` : ''}, started ${run.started_at}` +
-              (cov ? ` — ${cov.verified} of ${cov.applicable} requirements settled so far.` : '.'),
-          );
-        }
+        for (const run of status.runs) lines.push(runningLine(run, ctx.ledger));
       } else {
         lines.push('No audit is running.');
       }
@@ -617,20 +867,7 @@ export const CHAT_TOOLS: ChatTool[] = [
       );
 
       for (const p of ctx.ports?.list() ?? []) lines.push(`Port ${p.name} (${p.kind}): ${p.status}.`);
-      // One line per pool. Reported off the demo pool alone, a second platform's outage was
-      // invisible to every question the chat can be asked about whether auditing is working.
-      for (const pool of ctx.targets?.health() ?? []) {
-        if (pool.total === 0) continue;
-        const rows = (ctx.targets?.list() ?? []).filter((b) => b.target === pool.id);
-        lines.push(
-          `${pool.label} pool: ${pool.leasable} of ${pool.total} usable — ` +
-            rows.map((b) => `${b.name} ${b.status}`).join(', ') +
-            '.',
-          // When it changes, not only what it is. A turn that reports "0 of 2 usable" and
-          // stops there leaves the operator with no next step and no time to wait for.
-          `${pool.window}.`,
-        );
-      }
+      if (ctx.targets) lines.push(...poolLines(ctx.targets));
       return ok(lines.join('\n'));
     },
   },
@@ -676,26 +913,7 @@ export const CHAT_TOOLS: ChatTool[] = [
           `${ambiguousMessage(subject, resolved.candidates)}. Call list_subjects to see the ids.`,
         );
       }
-      if (known.length > 0 && resolved.kind !== 'ok') {
-        // A delisted app is absent from `known` on purpose, so without this the refusal
-        // would be "no such subject" — which reads as a misspelling and sends the turn
-        // hunting for one that does not exist.
-        const gone = resolveSubjectKey(subject, ctx.registry?.delisted() ?? []);
-        if (gone.kind === 'ok') {
-          return failed(
-            `${subjectName(gone.key)} is delisted — the store no longer offers it, so there is nothing to fetch and audit. Its existing reports are still readable with get_subject and get_report. Nothing was started.`,
-          );
-        }
-        // Naming the trial route here is the whole point of the sentence. An audit is about
-        // an app **the store offers** — that is what makes it a hallmark — so a name the
-        // registry does not know is genuinely un-auditable, and a refusal that stopped at
-        // "call list_subjects" read as "you misspelled it" and sent the caller looking for a
-        // spelling that does not exist. The question behind it is usually the other one:
-        // files that are not in a store yet, which is what a trial is for.
-        return failed(
-          `There is no subject called "${subject}". Call list_subjects to see the names. An audit is only ever of an app a configured store offers; to check files that are not in a store yet — a new app, or a fix you have not pushed — use open_trial and run_trial instead.`,
-        );
-      }
+      if (known.length > 0 && resolved.kind !== 'ok') return notOffered(ctx, subject);
 
       const key = resolved.kind === 'ok' ? resolved.key : asSubjectKey(subject);
       // The thread comes from the turn, not from the model — when the audit ends, minutes
@@ -708,11 +926,7 @@ export const CHAT_TOOLS: ChatTool[] = [
       );
       const started = placed?.started ?? false;
       const verb = started ? 'Started an audit of' : 'Queued an audit of';
-      const place = started
-        ? ''
-        : placed?.position && placed.position > 1
-          ? ` It is number ${placed.position} in the queue.`
-          : ' It runs as soon as the agent is free.';
+      const place = queuePlace(placed);
 
       // Forecast *after* the request, deliberately: `execute()` resolves capabilities after
       // its own sweep and protocol read, so a forecast taken here is nearer that moment.
@@ -721,50 +935,11 @@ export const CHAT_TOOLS: ChatTool[] = [
       // no `await` could be inserted before the dispatch — "not busy, therefore mine" was true
       // only for a zero-length window — and the queue removed the claim that depended on it:
       // this call no longer asserts that a run began, it reports what the scheduler decided.
-      //
-      // Guarded twice over: a rig may hand the chat a runner without this method, and a
-      // forecast that cannot be made must never cost the operator the fact that it was queued.
-      let forecast: Forecast | null = null;
-      try {
-        forecast = (await runner.forecast?.()) ?? null;
-      } catch {
-        forecast = null;
-      }
+      const forecast = await forecastOf(runner);
 
       const headline = `${verb} ${subjectName(key)}.${place} The operator gets a notification when it finishes.`;
       if (!forecast) return ok(headline);
-      if (forecast.noProtocol) {
-        return ok(
-          `${verb} ${subjectName(key)}, but there is no protocol on disk to audit against, so the run will stop without writing anything.`,
-        );
-      }
-
-      // Every reason names the same condition once, so a run blocked on two things does not
-      // read as two outages.
-      const why = [...new Set(forecast.blocked.map((b) => blockedReasonClause(b.reason)))].join(' and ');
-      // The window of whichever pools are empty — naming the demo pool's countdown while the
-      // FOSS line is the one that is held tells the operator to wait for the wrong thing.
-      const window = (ctx.targets?.windows() ?? [])
-        .filter((p) => p.leasable === 0)
-        .map((p) => p.window)
-        .join('; ');
-      const because = window ? `${why} (${window})` : why;
-
-      if (forecast.run.length === 0) {
-        return ok(
-          `${verb} ${subjectName(key)}, but on the world as it stands no section could run — ${because}. ` +
-            'The request stays in the queue and holds it: nothing behind it starts either, and nothing dispatches until that is fixed. ' +
-            'It costs the app neither a try nor its place in the backlog.',
-        );
-      }
-      if (forecast.blocked.length === 0) {
-        return ok(`${headline} On the world as it stands, every section would run — ${list(forecast.run)}.`);
-      }
-      return ok(
-        `${headline} On the world as it stands, ${list(forecast.run)} would run and ${list(forecast.blocked.map((b) => b.section))} would be recorded blocked — ${because}. ` +
-          `That costs ${subjectName(key)} nothing and is not a statement about the app, but a blocked section is NOT retried automatically: once that is fixed, ask for it again. ` +
-          'The runner re-checks at dispatch, so this is a forecast rather than a promise — get_status reports what it settled on.',
-      );
+      return forecastReply(ctx, key, verb, headline, forecast);
     },
   },
 
@@ -867,35 +1042,9 @@ export const CHAT_TOOLS: ChatTool[] = [
     },
     handler: async (input, ctx) => {
       const wantedTrial = String(input.trial ?? '').trim();
-
-      /**
-       * Two archives, and only one of them is *the* archive.
-       *
-       * A trial's reports live where the report index never looks — that is the whole point of
-       * a trial — so reading one means opening its own tree. Without this branch the loop
-       * breaks exactly where it matters: you can see *that* your change still fails something
-       * and not *why*, which sends you back to the filesystem the tools exist to replace.
-       */
-      let store: AssayStore;
-      let key: SubjectKey;
-      let records: readonly AssayRecord[];
-
-      if (wantedTrial) {
-        const deps = ctx.trials;
-        const row = deps?.trials?.get(wantedTrial);
-        if (!deps?.trialsRoot || !row) return failed(`There is no trial called "${wantedTrial}".`);
-        const index = await trialIndex(deps.trialsRoot, row.slug);
-        store = index;
-        records = index.all();
-        key = asSubjectKey(`${row.slug}~${row.subject}`);
-      } else {
-        const found = locate(ctx, String(input.subject ?? ''));
-        if ('text' in found) return found;
-        if (!ctx.store) return failed('There is no archive wired up, so no report can be read.');
-        store = ctx.store;
-        records = found.records;
-        key = found.key;
-      }
+      const source = await reportSource(ctx, wantedTrial, String(input.subject ?? ''));
+      if ('text' in source) return source;
+      const { store, key, records } = source;
 
       const { state } = subjectHallmark(key, records, targetsOf(ctx));
       const wanted = String(input.section ?? '').trim().toLowerCase();
@@ -987,17 +1136,7 @@ export const CHAT_TOOLS: ChatTool[] = [
         );
       }
 
-      // Nominal, and the rubric leans on it: `static.md` requires asset URLs point at
-      // `<repo>@main` and reads that repo's CONTRIBUTING.md as the definition of every item.
-      // Nothing is fetched from it for the app's own content. The fallback for an app no store
-      // has is this installation's first store — the same anchor `rubricRepo` will pick when
-      // the trial runs, so the session cannot promise one repo and be judged against another.
-      const repo =
-        String(input.repo ?? '').trim() ||
-        (known ? ctx.originRepo?.(subjectOrigin(known)) : undefined) ||
-        ctx.trials?.origins?.[0]?.repo ||
-        ctx.originRepo?.(DEFAULT_ORIGIN) ||
-        '';
+      const repo = judgedRepo(ctx, String(input.repo ?? '').trim(), known);
       if (!repo) {
         return failed(
           `No store repo is configured for ${name}, so there is nothing to judge its assets and checklist against. Pass repo as owner/name.`,
@@ -1212,19 +1351,7 @@ export const CHAT_TOOLS: ChatTool[] = [
         lines.push('The backlog is empty — nothing is due.');
       } else {
         lines.push(`Backlog, in the order it would be worked (${eligible.length} due of ${queue.length} known):`);
-        for (const row of eligible.slice(0, QUEUE_ROWS)) {
-          lines.push(
-            `  ${row.position}. ${subjectName(row.subject)} — ` +
-              // `never` already says it; repeating the state as well reads as a stutter.
-              (row.days === undefined
-                ? 'never audited'
-                : `${row.state}, ${row.days} day(s) since its last`) +
-              (row.try_n > 1 ? `, try ${row.try_n}` : '') +
-              (row.tier === 'changed' && row.days !== undefined ? ' — changed in the store' : '') +
-              (row.tier === 'standard' ? ' — only the standard moved (filler)' : '') +
-              '.',
-          );
-        }
+        for (const row of eligible.slice(0, QUEUE_ROWS)) lines.push(backlogRow(row));
         if (eligible.length > QUEUE_ROWS) lines.push(`  …and ${eligible.length - QUEUE_ROWS} more.`);
       }
       return ok(lines.join('\n'));
@@ -1374,47 +1501,8 @@ export const CHAT_TOOLS: ChatTool[] = [
         return failed(`There is no protocol called "${id}". These exist: ${all.map((p) => p.meta.id).join(', ')}.`);
       }
 
-      const hasAnchor = typeof input.find === 'string';
-      const hasBody = typeof input.body === 'string';
-      if (hasAnchor && hasBody) {
-        return failed('Give either find/replace or body, not both — they are two ways of saying what the new text is.');
-      }
-
-      let next: string;
-      if (hasAnchor) {
-        const find = String(input.find);
-        if (find === '') return failed('`find` is empty. Copy the passage to rewrite out of get_protocol.');
-        if (typeof input.replace !== 'string') {
-          return failed('`find` needs a `replace` — pass an empty string to delete the passage.');
-        }
-        const hits = current.body.split(find).length - 1;
-        if (hits === 0) {
-          return failed(
-            'That passage is not in the protocol as written. Read it with get_protocol and copy the text exactly, whitespace included.',
-          );
-        }
-        if (hits > 1) {
-          return failed(`That passage appears ${hits} times, so it does not say which one to change. Include enough surrounding text to make it unique.`);
-        }
-        next = current.body.replace(find, String(input.replace));
-      } else if (hasBody) {
-        next = String(input.body);
-        if (next.trim() === '') return failed('The protocol body cannot be empty — that would grade every app against nothing.');
-        if (next.trimStart().startsWith('---')) {
-          // The frontmatter belongs to the file and is carried over as bytes; a body that
-          // opens with one is either a paste of the whole file or an attempt to set fields
-          // this path deliberately cannot set.
-          return failed('Send the prose only — the frontmatter block is the file\'s and is kept as it is.');
-        }
-        if (next.length * 2 < current.body.length && input.allow_shrink !== true) {
-          return failed(
-            `That body is ${next.length} characters against the current ${current.body.length} — more than half the rubric would be gone. ` +
-              'If that is meant, say what is being removed and pass allow_shrink: true.',
-          );
-        }
-      } else {
-        return failed('Nothing to change: give find/replace for one passage, or body for the whole section.');
-      }
+      const next = editedBody(current.body, input);
+      if (typeof next !== 'string') return next;
 
       const result = await saveProtocol(
         { protocols, ...(ctx.revisions ? { revisions: ctx.revisions } : {}), ...(ctx.events ? { events: ctx.events } : {}) },
@@ -1494,15 +1582,13 @@ export const CHAT_TOOLS: ChatTool[] = [
       const v = await ctx.workshop.view();
       const lines: string[] = [];
       lines.push(v.configured ? `Configured, origin ${v.origin}.` : `Not configured: ${v.unconfigured_reason}.`);
-      lines.push(`GitHub: ${v.github.state}${v.github.login ? ` as ${v.github.login}` : ''}${v.github.problems.length ? ` — ${v.github.problems.join('; ')}` : ''}.`);
-      lines.push(`Armed: ${v.armed ? 'yes' : 'no'}. Quota: ${v.prs_per_day} a day, ${v.quota.opened_last_24h} opened in the last 24h${v.quota.allowed ? ', a slot is free' : v.quota.next_slot_at ? `, next slot ${v.quota.next_slot_at}` : ''}.`);
+      lines.push(githubLine(v.github));
+      lines.push(quotaLine(v));
       if (v.live) lines.push(`Authoring now: ${v.live.kind} ${v.live.app}, round ${v.live.round}.`);
       const shown = v.proposals.slice(0, 20);
       if (shown.length > 0) {
         lines.push('', 'Proposals (newest first):');
-        for (const p of shown) {
-          lines.push(`  ${p.id} ${p.kind} ${p.app}: ${p.state}${p.round > 1 ? ` (round ${p.round})` : ''}${p.pr ? ` — PR #${p.pr.number} ${p.pr.url}` : ''}${p.reason ? ` — ${p.reason}` : ''}`);
-        }
+        for (const p of shown) lines.push(proposalLine(p));
       }
       const cands = v.candidates.slice(0, 15);
       if (cands.length > 0) {
@@ -1510,16 +1596,8 @@ export const CHAT_TOOLS: ChatTool[] = [
         for (const c of cands) lines.push(`  ${c.label}: ${c.eligible ? 'eligible' : c.reasons.join('; ')}`);
       }
       if (v.wishlist.length > 0) {
-        const activeWish = new Set(v.proposals.filter((p) => ACTIVE_STATES.includes(p.state) && p.wish_file).map((p) => p.wish_file!));
-        const counts = new Map<WishBucket, number>();
-        for (const w of v.wishlist) {
-          const b = wishBucket(w, activeWish.has(w.file));
-          counts.set(b, (counts.get(b) ?? 0) + 1);
-        }
-        lines.push('', `Wishlist: ${WISH_BUCKETS.map((b) => `${counts.get(b) ?? 0} ${b.replace('_', ' ')}`).join(', ')}`);
-        for (const w of v.wishlist) {
-          lines.push(`  ${w.file} → ${w.name}${w.problem ? ` — ${w.problem}` : ''}${!w.problem && (w.offered || w.delisted) ? ` — ${wishStatus(w)}` : ''}${w.memory ? ` — last tried ${w.memory.last_attempt_at.slice(0, 10)}: ${w.memory.outcome}${w.memory.reason ? ` (${w.memory.reason})` : ''}` : ''}`);
-        }
+        lines.push('', wishCounts(v));
+        for (const w of v.wishlist) lines.push(wishLine(w));
       }
       return ok(lines.join('\n'));
     },
