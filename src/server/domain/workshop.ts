@@ -273,31 +273,51 @@ export function regressionsOf(
  * interpreted. This is the first reader, and it stays as shallow as it can — eligibility comes
  * from the typed `badge_state`, and the rows are read only to rank (`days`) and to name a
  * target version (`latest`), defensively, with any surprise reading as "unknown".
+ *
+ * A `major` row is an image that is current on its own line while upstream has opened a newer
+ * one. It is work like the others (D9). `major` says whether the version *named here* crosses
+ * a major, so both come from one row: comparing one image's pin with another's target called
+ * `docmost 0.98.0 → 0.98.2` a major. While any image is behind on its own line the majors wait
+ * (`majorsWait`): that patch may be a security fix, and a migration can fail validation.
  */
 export function currencyOf(meta: AssayMeta | undefined): {
   behind: boolean;
   worstDays: number;
   latest?: string;
+  major: boolean;
+  majorsWait: boolean;
   rowsSha: string;
 } {
-  if (!meta) return { behind: false, worstDays: 0, rowsSha: '' };
+  if (!meta) return { behind: false, worstDays: 0, major: false, majorsWait: false, rowsSha: '' };
   const rows = Array.isArray(meta.rows) ? meta.rows : [];
   const own = rows.filter((r) => r && r.platform !== true);
-  const behindRows = own.filter((r) => r.state === 'behind' || r.state === 'stale');
+  const inLine = own.filter((r) => r.state === 'behind' || r.state === 'stale');
+  const newMajor = own.filter((r) => r.state === 'major');
+  const behindRows = inLine.length > 0 ? inLine : newMajor;
   const days = behindRows.map((r) => (typeof r.days === 'number' ? r.days : 0));
-  const latest = behindRows.map((r) => r.latest).find((v): v is string => typeof v === 'string' && v.length > 0);
+  const text = (v: unknown) => (typeof v === 'string' && v.length > 0 ? v : undefined);
+  const targets = behindRows.flatMap((r) => {
+    const latest = text(r.latest);
+    return latest ? [{ latest, major: r.state === 'major' || crossesMajor(text(r.pinned), latest) }] : [];
+  });
+  const target = targets.find((t) => t.major) ?? targets[0];
   return {
     behind: meta.badge_state === 'warn' || meta.badge_state === 'bad',
     worstDays: days.length > 0 ? Math.max(...days) : 0,
-    ...(latest ? { latest } : {}),
+    ...(target ? { latest: target.latest } : {}),
+    major: target?.major ?? false,
+    majorsWait: inLine.length > 0 && newMajor.length > 0,
     rowsSha: sha256(JSON.stringify(rows)),
   };
 }
 
-/** Best effort: does moving `from` → `to` cross a major version? */
+/**
+ * Best effort: does moving `from` → `to` cross a major version? Only for tags that open with a
+ * dotted version: `stable-3111` is a counter and `2025-05-14b` a date, and neither has a major.
+ */
 export function crossesMajor(from: string | undefined, to: string | undefined): boolean {
   const major = (v: string | undefined) => {
-    const m = /(\d+)(?:\.\d+)*/.exec(String(v ?? '').replace(/^v/i, ''));
+    const m = /^v?(\d+)\.\d/i.exec(String(v ?? ''));
     return m ? Number(m[1]) : null;
   };
   const a = major(from);
@@ -430,7 +450,7 @@ function currencyRow(input: CandidateInput, s: SubjectState, version: string, le
   return {
     task_key: key,
     kind: 'currency',
-    label: `update ${app}${c.latest ? ` to ${c.latest}` : ''}`,
+    label: `update ${app}${c.latest ? ` to ${c.latest}` : ''}${c.major ? ' (major)' : ''}`,
     app,
     subject: s.name,
     input_sha: inputSha,

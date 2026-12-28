@@ -237,7 +237,8 @@ stored state is the **memory** in §5.3.
    - Order: most Critical findings first, then highest risk, then the oldest verdict.
 2. **`currency`**: an app whose `currency` reading says it is behind upstream **and which is
    compliant today**. A non-compliant app cannot pass D7 whatever its version, and it is already
-   a `fix` candidate. Order: furthest behind first. **Major versions are in scope (D9).** The
+   a `fix` candidate. Order: furthest behind first. **Major versions are in scope (D9)**, but
+   only once every image is current on its own line: a patch never waits behind a migration. The
    validation trials are what make a major bump proposable at all: if the new major breaks
    install, first boot or persisted data, `functional` says so. The PR title and body say
    `major` plainly, and the agent is asked to read the upstream release notes for migrations and

@@ -50,7 +50,6 @@ import {
   assertAppScope,
   baselineOf,
   candidates as candidateRows,
-  crossesMajor,
   currencyOf,
   findingsOf,
   judgeValidation,
@@ -851,11 +850,8 @@ export class Workshop {
     if (p.kind === 'currency') {
       const meta = state?.sections[this.opts.settings.currency_section]?.meta;
       const c = currencyOf(meta);
-      const pinned = Array.isArray(meta?.rows)
-        ? meta!.rows!.map((r) => r.pinned).find((v): v is string => typeof v === 'string')
-        : undefined;
       if (c.latest) patch.to_version = c.latest;
-      patch.major = crossesMajor(pinned, c.latest);
+      patch.major = c.major;
     }
     return patch;
   }
@@ -890,6 +886,9 @@ export class Workshop {
       const cols = ['service', 'image', 'pinned', 'latest', 'behind', 'days', 'state'];
       lines.push('', `| ${cols.join(' | ')} |`, `| ${cols.map(() => '---').join(' | ')} |`);
       for (const r of rows) lines.push(`| ${cols.map((c) => String(r[c] ?? '')).join(' | ')} |`);
+    }
+    if (currencyOf(meta).majorsWait) {
+      lines.push('', 'Leave the images whose state is `major` where they are: that migration is its own, later proposal.');
     }
     if (p.to_version) lines.push('', `Move to ${p.to_version}${p.major ? ' (a major version — check migrations)' : ''}.`);
     return lines.join('\n');

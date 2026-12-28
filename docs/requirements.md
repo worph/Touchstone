@@ -1822,9 +1822,8 @@ pull requests but never merges them. A hallmark moves the ordinary way, after a 
 
 ### 24.4 Not done, deliberately
 
-- **Cross-major currency is reported only if the reading reports it.** `currency.md` ships
-  `compare_majors: false`, so a candidate is offered when the app is behind within its major;
-  the agent may still move across majors (D9). Flipping it is a rubric edit, left to the operator.
+- **Cross-major currency** was reported only if the reading reported it, and it did not. Done
+  since, in §27.
 - **Moving the registry's reads onto the token.** It would lift the 60-an-hour ceiling and
   make a bot-account problem stop auditing; not without a decision.
 - **Pausing an authoring session for a request.** A session holds its pair up to
@@ -1991,3 +1990,26 @@ background work.
 - **No cap on filler.** One can be added at tier 5 if the token cost starts to matter.
 - **The rest does not survive a restart.** A restart is a gap in itself.
 
+---
+
+## 27. Newer majors are reported and proposed — 2026-12-28
+
+D9 put major versions in the workshop's scope, but the `currency` reading dropped them: with
+`compare_majors: false` an image on the newest release of its line read `current`. Immich read
+`current` on v3.4.3 a week after v4.0.1, and nothing could propose the move.
+
+- **The reading** (`currency.sh`, on the box) has a new row state, `major`: current on its own
+  line, with a newer major upstream. `latest` names that release. `compare_majors` stays false,
+  so `behind` still counts one line only.
+- **Databases and caches are exempt** (`no_major_images` in `currency.md`): their major follows
+  the app that uses them, and moving one is a data migration.
+- **Registry junk is refused by date**: linuxserver's `20.04.1` for qBittorrent is five years
+  older than 5.3.1. The margin is a year, because old lines get patches after a new one opens.
+- **In-line updates come first** (`majorsWait` in `currencyOf`): while any image is behind on its
+  own line, the proposal is that update and the author is told to leave the majors.
+- **`(major)` is judged on the image named.** It compared the first row's pin with another
+  row's target, so patches such as Docmost 0.98.0 → 0.98.2 went out labelled major.
+
+*Cost:* one row state the workshop reads, one policy list, and up to six date lookups for a GHCR
+image that has a newer major. *Not done:* a new release is still only noticed when the app is
+next audited, which can take `fresh_days`.

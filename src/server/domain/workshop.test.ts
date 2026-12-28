@@ -111,6 +111,38 @@ describe('currency', () => {
     expect(currencyOf({ badge_state: 'ok', rows: 'garbage' } as unknown as AssayRecord['meta']).behind).toBe(false);
     expect(crossesMajor('1.9.0', '2.0.1')).toBe(true);
     expect(crossesMajor('v1.9.0', '1.10')).toBe(false);
+    expect(crossesMajor('stable-3111', 'stable-3124')).toBe(false);
+    expect(crossesMajor('2025-05-14b', '2026-07-14c')).toBe(false);
+  });
+
+  const reading = (rows: unknown[]) => currencyOf({ badge_state: 'warn', rows } as unknown as AssayRecord['meta']);
+
+  it('offers a newer major line for an image that is current on its own', () => {
+    expect(
+      reading([
+        { service: 'server', state: 'major', pinned: 'v3.4.3', latest: 'v4.0.1', days: 7 },
+        { service: 'redis', state: 'floating', pinned: '9', latest: null },
+      ]),
+    ).toMatchObject({ behind: true, worstDays: 7, latest: 'v4.0.1', major: true });
+  });
+
+  it("judges major on the image it names, not on another image's pin", () => {
+    // Docmost, 2026-12-27: the first row was the app, and a patch went out titled `(major)`.
+    expect(
+      reading([
+        { service: 'db', state: 'current', pinned: '18.6.0', latest: '18.6.0' },
+        { service: 'app', state: 'behind', pinned: '0.98.0', latest: '0.98.2' },
+      ]),
+    ).toMatchObject({ latest: '0.98.2', major: false });
+  });
+
+  it('makes a newer major wait while any image is behind on its own line', () => {
+    expect(
+      reading([
+        { service: 'router', state: 'behind', pinned: '1.31.10-alpine', latest: '1.31.11-alpine' },
+        { service: 'app', state: 'major', pinned: '2.4.0', latest: '3.0.1' },
+      ]),
+    ).toMatchObject({ latest: '1.31.11-alpine', major: false, majorsWait: true });
   });
 });
 
