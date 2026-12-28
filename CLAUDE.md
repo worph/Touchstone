@@ -392,8 +392,6 @@ unless `read_only`. The workshop's controls are `operatorOnly` — pages only, n
 
 ## Gotchas
 
-- **`src/server/domain/extract.ts` defeats grep** — a byte makes grep treat it as binary and print
-  nothing. Use `grep -a`.
 - **Restarting `dev` orphans the `browser` sidecar** (it shares dev's network namespace): it stays
   "healthy" while `/benches` shows `browser-1` `unreachable` / `fetch failed`. Restart `browser`
   too, then `POST /api/v1/benches/probe`.

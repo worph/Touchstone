@@ -488,8 +488,8 @@ auth gate carefully.
 **Integration only (D6).** The agent may write a compose file, `x-casaos` metadata,
 descriptions, and fetch an icon and screenshots from the upstream project. It may not build an
 image, write application code, or point at an image built from its own Dockerfile. A wish whose
-image does not exist, has no multi-arch build, or cannot be made to pass without code changes is
-a `cannot`, with the reason, and it stays parked until somebody edits the file.
+image does not exist, or cannot be made to pass without code changes, is a `cannot`, with the
+reason, and it stays parked until somebody edits the file.
 
 Each wish's last attempt, outcome and reason is shown beside it, which is the "remember when we
 last processed this file" requirement.

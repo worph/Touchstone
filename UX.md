@@ -132,7 +132,7 @@ finding about the app — the verdict is exactly as true as it was the day it wa
 is a quiet warm chip rather than a column or a severity colour, and an up-to-date row draws
 nothing at all. Clicking through keeps it: the same chip is on the subject page and on both
 public pages, because a caveat that vanished on the way would read as having been withdrawn.
-Behind it, the subject stops waiting out the seven-day freshness window and joins the backlog at
+Behind it, the subject stops waiting out the `fresh_days` freshness window and joins the backlog at
 its ordinary position — Automation's queue says `standard revised since` on that row.
 
 **The `app changed` chip** (2026-08-25) is the second of the two, and deliberately not the same
@@ -495,13 +495,17 @@ Present tense only, in the dependency order of an audit: **the run card** (moved
 the shell's running strip is hidden on this page rather than on Activity), **agent and
 browsers** (one row per port, with `probe all`), and **benches** (one summary line per pool, then
 the roster grouped by platform). Every row is a probe's answer and goes stale at the next one;
-nothing here is a record. When it disagrees with itself — a port that answers while the alert
+nothing in those blocks is a record. When it disagrees with itself — a port that answers while the alert
 says it is gone — the alert is the thing to believe, and that disagreement is a bug.
 
 The agent row is honest through an aggregator since the same day: through Beacon, `tools/list`
 is the aggregator's own four tools whatever it has discovered, so the probe now asks its
 `tool_doc` for the configured tool, and an unknown one makes the row `not answering` and opens
 `agent.unavailable`. It is off the phone's tab bar (full); Activity's alerts block links here.
+
+**Token usage**, at the bottom, is the one exception to the present tense: tokens in and tokens
+out per day over the last 7, 30 or 90 days, stacked by kind of work, with totals and the costliest
+apps. It is a record, read from `state/usage.jsonl` through `GET /usage` (requirements §25).
 
 ---
 
@@ -550,8 +554,8 @@ and what does that make the queue.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-**One row per platform under the facts** (since 2026-10): its benches free of total, its own
-cooldown, and why it is waiting — `every yundera bench is in use` (busy, plain text) is not
+**One row per platform under the facts** (since 2026-10): its benches free of total, how many are
+resting, and why it is waiting — `every yundera bench is in use` (busy, plain text) is not
 `no usable bench for foss` (broken, `--major`). A last row gives the browsers, which every
 platform shares. Several runs can be in flight, so the shell shows a strip per run and Activity a
 card per run, each naming its platform.
@@ -589,7 +593,7 @@ The order is the pick's own, derived from the same `plan()` the scheduler decide
 
 **Requested and Backlog are two lists because they are two things.** (2026-09-01.) Requested is
 work the loop was *told* to do: it drains in the order it was asked for, audits and trials in one
-line because they share one agent, it ignores the cooldown, and it runs whether or not the switch
+line because they share one agent, it waits out the same bench rest, and it runs whether or not the switch
 above is on. Backlog is the rotation the loop works out for itself, which that switch gates. They
 were one list until the queue landed, and merging them is how an operator comes to believe a
 request started something, or that stopping the loop stopped their audit.
@@ -625,8 +629,10 @@ glance; the same numbers with a box beside each one are the **Automation tab of 
 (`/settings/automation`). They were a Settings block on this page until then, and it made a page
 about what the loop is doing into a page about how it is tuned — the operating switch (Start/Stop)
 stays here, the tuning moved. The note under the
-facts still says the thing the numbers do not: a full pass is *n* apps at `cooldown_min` apart, and
-the loop idles once everything is fresher than `fresh_days`. Wanting a perpetual carousel means
+facts says the thing the numbers do not: the order the backlog is worked in, by kind (requirements
+§26), that anything somebody asks for goes before all of it, and that the loop idles only when none
+of it is due. `cooldown_min` is not a gap between apps but the rest each bench takes after any job,
+so the facts show it as `Bench rest`. Wanting a perpetual carousel means
 lowering `fresh_days`, not adding a mode — the pick stays the pure n8n port it is diffed against.
 
 **The controls are rendered from what the API returned**, never from a list in the page: the
@@ -970,7 +976,7 @@ These matter more than usual, because the system's normal condition includes "la
 
 - **No findings table, no Findings page, no rule codes.** Findings are prose inside the report, as
   they are today.
-- **No history strip, no charts, no regression markers.** Nothing reads past assays.
+- **No history strip, no charts of past verdicts, no regression markers.** Nothing reads past assays.
 - **No Standards page.** The rubric is versioned content owned elsewhere.
 - **No PR or gate surface.** That workflow stays in n8n.
 - **No free editing of `config.yaml` in the UI.** It is read at boot and handed to the services
@@ -982,7 +988,7 @@ These matter more than usual, because the system's normal condition includes "la
   beat later edits of the file. A value with no live reader is not on that list, which is what
   keeps the distinction honest rather than gradual.
 - **No tool for the administrator to read or write its own context.** The chat's registry has
-  seventeen tools and none of them touch `data/context.md`. Standing instructions a model can
+  eighteen tools and none of them touch `data/context.md`. Standing instructions a model can
   rewrite are not standing instructions, and invariant 6 is the general form of that.
 - **No per-user accounts or roles.** AppShield already authenticated the visitor, and the trusted
   gate makes that count. One shared authenticated view — plus `/public` (§2.6), which is

@@ -912,7 +912,7 @@ Copied from Newsdesk's compose, which is a solved problem. Four services:
 - **`touchstone-backend`** — no Caddy labels, reachable only on the internal `pcs` network
 - **`touchstone-mcp`** — a stock `beaconify` sidecar announcing the admin surface
   (`/api/v1/mcp/admin`, `routes/mcp-admin.ts`) to this box's Beacon, so an agent can ask
-  Touchstone the same seven things the operator's chat asks it. Nothing is rebuilt for it: the
+  Touchstone the same eighteen things the operator's chat asks it. Nothing is rebuilt for it: the
   sidecar answers UDP discovery, fetches `tools/list` and proxies `/mcp` through. It points at
   **`touchstone-backend`**, never at the `touchstone` sidecar, for the same reason the run
   callback does — through the gate it would fetch a login page and register a server with no
@@ -963,8 +963,11 @@ answer is not to pretend otherwise but to bound what is reachable:
   grants nothing an anonymous visitor lacked, the benches being shared, publicly reachable and
   documented with their credentials. The cost that argument does not cover is local and is
   bounded by `config.uploads`: per-file and per-session byte caps, and sessions that lapse.
-- `admin_mcp.read_only` narrows it to the six that only report, refusing the seventh rather
-  than merely hiding it, and `admin_mcp.token` is a bearer the sidecar can inject
+- **Five of the eighteen tools act**: `run_assay`, `open_trial`, `run_trial`, `edit_protocol` and
+  `set_control`. The last two reach furthest: `edit_protocol` rewrites the rubric every future
+  audit is judged by, and `set_control` changes controls, `runner.enabled` among them.
+- `admin_mcp.read_only` narrows it to the thirteen that only report, refusing the five that act
+  rather than merely hiding them, and `admin_mcp.token` is a bearer the sidecar can inject
   (`BEACONIFY_AUTH`) so nothing calling through Beacon ever holds it.
 - Every call leaves an `ADMIN_MCP_CALL` row, at `info` when the tool could act. An audit
   nobody at the keyboard started is otherwise indistinguishable in the log from a scheduled

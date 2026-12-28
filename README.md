@@ -74,9 +74,8 @@ retry budget on a condition that had nothing to do with any app:
 | **2026-08-06** | 1 | 19 | 49 | 12 |
 | **2026-08-07** | 0 | 15 | **54** | **13** |
 
-It is not a historical incident. It compounds hourly, and it is still compounding. A twenty-line
-login preflight would stop it today, independent of this project — see
-[docs/architecture.md §9](docs/architecture.md#9-phases).
+It compounded hourly until a login preflight was added to the n8n loop on 2026-08-19. That check is
+now Touchstone's own bench gate — see [docs/architecture.md §9](docs/architecture.md#9-phases).
 
 **4. The browser is shared, and it is contended.** Three consecutive reports independently record
 another audit stealing page selection mid-run. Two assays sharing one browser is a correctness

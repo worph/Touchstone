@@ -221,8 +221,8 @@ always safe.
 1. The subject detail page names the file path of each assay it lists.
 2. The Overview or Activity page names the archive root once, plainly — *"281 reports under
    `/data/reports`"* — so an operator learns the shape of the store without reading a document.
-3. The report viewer offers the raw markdown as well as the rendered form. `GET /reports/:subject/:file`
-   already returns `raw`; the page does not surface it.
+3. ~~The report viewer offers the raw markdown as well as the rendered form.~~ **Done** — the report
+   pane has a rendered/raw toggle over the `raw` that `GET /reports/:subject/:file` returns.
 
 Do not add a download that the browser must generate — a published-page sandbox blocks those. A path
 the operator can `cat` is the whole ask.
