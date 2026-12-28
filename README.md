@@ -66,7 +66,7 @@ producing two results, collapsed into one headline. A mandatory functional phase
 never yield `compliant`, so a bench outage overrides a complete and correct static result.
 
 **3. Infra failure is recorded as app failure.** On 2026-08-05 the demo instance pool began
-rejecting every credential. The loop has no preflight, so it kept claiming targets and burning
+rejecting every credential. The loop had no preflight, so it kept claiming targets and burning
 retry budget on a condition that had nothing to do with any app:
 
 | | ✅ compliant | ⛔ non-compliant | ⚠️ errored | parked as stuck |

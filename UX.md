@@ -513,8 +513,8 @@ apps. It is a record, read from `state/usage.jsonl` through `GET /usage` (requir
 
 The scheduler has driven the backlog since P3 and decided every hour. This page is the control
 surface for it: since 2026-08-25 nothing about the loop needs `config.yaml` and a restart. Four
-blocks, in the order the questions arrive — is it on, what did it decide, what is it deciding by,
-and what does that make the queue.
+blocks, in the order the questions arrive — is it on, what did it decide, what was it asked for,
+and what is in the backlog.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -527,21 +527,9 @@ and what does that make the queue.
 │ ⏳ auditing AIOStreams — never run                            │
 │ 2026-08-20 17:19 · just now · next check in 59m              │
 │ ┌────────┬─────────┬──────────┬────────┬────────┬──────────┐ │
-│ │BACKLOG │ NEXT UP │ COOLDOWN │ CHECKS │ RE-AUD │ GIVES UP │ │
-│ │66 of 69│AIOStream│ clear    │  60m   │   7d   │ 3 tries  │ │
+│ │BACKLOG │ NEXT UP │BENCH REST│ CHECKS │ RE-AUD │ GIVES UP │ │
+│ │66 of 69│AIOStream│    5m    │  60m   │  14d   │ 3 tries  │ │
 │ └────────┴─────────┴──────────┴────────┴────────┴──────────┘ │
-├──────────────────────────────────────────────────────────────┤
-│ SETTINGS                                                     │
-│ ┌ AUTOMATED MODE ────────────────────────────────────────┐   │
-│ │ Decides every        scheduler.tick_min   [  60 ] min  │   │
-│ │   How often the loop looks at the backlog…      [Save] │   │
-│ ┃ Re-audits after      scheduler.fresh_days [  14 ] days │   │
-│ │   How old a result may be before an app…        [Save] │   │
-│ │   Changed here. config.yaml says 7. use that instead    │   │
-│ └────────────────────────────────────────────────────────┘   │
-│ ┌ THE RUNNER ────────────────────────────────────────────┐   │
-│ │ Runner               runner.enabled            [ Off ] │   │
-│ └────────────────────────────────────────────────────────┘   │
 ├──────────────────────────────────────────────────────────────┤
 │ REQUESTED  2                                                 │
 │  1  UptimeKuma      audit    asked for 4 min ago         [×] │
