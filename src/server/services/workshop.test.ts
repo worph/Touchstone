@@ -833,3 +833,58 @@ describe('a wish for an app a store withdrew', () => {
     expect(rows.find((r) => r.app === 'New')!.eligible).toBe(true);
   });
 });
+
+describe('a currency proposal', () => {
+  /** Author an update for a compliant X with these currency rows; what was stored, and what the author was told. */
+  async function authorUpdate(rows: Record<string, unknown>[]) {
+    const scoring = archiveRecords().map((r) => ({
+      ...r,
+      meta: { ...r.meta, verdict: 'compliant', top_severity: 'none', risk_score: 0, requirements: [] },
+    }));
+    const reading = {
+      ...scoring[0]!,
+      path: 'yundera/X/a-currency.md',
+      section: 'currency',
+      meta: { ...scoring[0]!.meta, section: 'currency', verdict: null, standard_sha256: shas.currency, badge_state: 'warn', rows },
+    };
+    const records = [...scoring, reading] as unknown as AssayRecord[];
+    workshop = await build({}, { index: { all: () => records, read: () => null } });
+    let prompt = '';
+    agentScript = async (text) => {
+      prompt = text;
+      return { ok: true, text: '', payload: '' };
+    };
+    const p = await workshop.propose({ subject: 'X', kind: 'currency' }, 'operator');
+    await workshop.dispatch(p.id, lease);
+    return { proposal: store.get(p.id)!, prompt };
+  }
+
+  it("is not a major because another image's pin is on a different one", async () => {
+    // Docmost, 2026-12-27: 0.98.0 → 0.98.2 went out labelled `(major)`.
+    const { proposal, prompt } = await authorUpdate([
+      { service: 'db', state: 'current', pinned: '18.6.0', latest: '18.6.0' },
+      { service: 'app', state: 'behind', pinned: '0.98.0', latest: '0.98.2', days: 5 },
+    ]);
+    expect(proposal).toMatchObject({ to_version: '0.98.2', major: false });
+    expect(prompt).toContain('Move to 0.98.2.');
+    expect(prompt).not.toContain('a major version — check migrations');
+    expect(prompt).not.toContain('Leave the images whose state is');
+  });
+
+  it('tells the author to leave a major alone while another image is behind on its own line', async () => {
+    const { proposal, prompt } = await authorUpdate([
+      { service: 'app', state: 'major', pinned: '2.4.0', latest: '3.0.1', days: 90 },
+      { service: 'router', state: 'behind', pinned: '1.31.10-alpine', latest: '1.31.11-alpine', days: 5 },
+    ]);
+    expect(proposal).toMatchObject({ to_version: '1.31.11-alpine', major: false });
+    expect(prompt).toContain('Leave the images whose state is `major` where they are');
+    expect(prompt).toContain('Move to 1.31.11-alpine.');
+  });
+
+  it('warns about migrations when the major is the work', async () => {
+    const { proposal, prompt } = await authorUpdate([{ service: 'app', state: 'major', pinned: '2.4.0', latest: '3.0.1', days: 90 }]);
+    expect(proposal).toMatchObject({ to_version: '3.0.1', major: true });
+    expect(prompt).toContain('Move to 3.0.1 (a major version — check migrations).');
+    expect(prompt).not.toContain('Leave the images whose state is');
+  });
+});
