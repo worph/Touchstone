@@ -122,8 +122,8 @@ unchanged: risk still sorts descending, and the summary chips are still the filt
 Two things it deliberately does not do. It does not put the button on `/public` — the column is
 an `action` render prop the operator page passes and the board does not, so it is absent from
 the board's DOM rather than merely hidden (invariant 10). And it does not warn about the bench
-pool per row: one open alert above the table says it once, because an audit with no bench still
-runs and records those sections blocked, which costs the app nothing.
+pool per row: one open alert above the table says it once, because a request with no usable bench
+waits in the queue until there is one, which costs the app nothing.
 
 **The `older standard` chip** (2026-08-25) sits beside a subject's name when the last verdict on
 that row was reached under a rubric that has since been edited, and `standard unknown` when the
@@ -290,9 +290,9 @@ from the report prose is precisely the mistake the archive was cleaned of in P1.
   When no bench is leasable the button says so beneath itself rather than disabling anything —
   but since 2026-09-01 that means the *queue waits*, rather than the audit running narrower: half
   a rubric read as a verdict is worse than a wait that names its own cause.
-  It says **when** too — *"no bench — live sections will be recorded blocked · demostaging1 is 34
-  min from its wipe at ~15:00 UTC and inside the 60 min guard — usable again shortly after it"* —
-  because a note that names only the fault is the difference between a narrower audit and a dead
+  It says **when** too — *"no usable bench — that line waits rather than auditing half the rubric ·
+  demostaging1 is 34 min from its wipe at ~15:00 UTC and inside the 60 min guard — usable again
+  shortly after it"* — because naming when it lifts is the difference between a wait and a dead
   end.
   (Until 2026-08-20 this was a `▾` menu offering `static only` / `static + functional`, mirroring
   n8n's `depth`. The choice was never real — the only reason to pick `static` was a dead pool, and
@@ -428,7 +428,9 @@ elapsed clock, an absolute start and relative row stamps left three time bases t
 ```
 
 **Alerts** are stateful and deduplicated by key, so a two-day outage is one card that refreshes —
-not 49 rows. Keys: `bench.auth`, `bench.unreachable`, `agent.unavailable`, `browser.unavailable`.
+not 49 rows. Keys: `bench.auth`, `bench.unreachable`, `agent.auth`, `agent.unavailable`,
+`browser.unavailable`, `github.auth`, and `bench.<target>.auth` / `bench.<target>.unreachable` for
+a target other than the default.
 An alert auto-resolves when its probe succeeds, and the resolution is itself worth pushing:
 *"bench pool recovered, functional queue resumed."* There is no ack and no mute.
 
@@ -944,7 +946,7 @@ These matter more than usual, because the system's normal condition includes "la
 | State | What the UI shows |
 | --- | --- |
 | No assays yet | The Store page lists every tracked subject as `⬜ not yet run`, each with its own **audit** button. Never an empty page — the registry alone fills it. |
-| Bench pool down | The open alert's own `impact` as the banner's second line — what is stopped, that no try is consumed, and **when the pool is usable again**. Functional column uniformly `▨ blocked`. Re-assay stays **enabled** and says the same window beneath itself: the audit is still worth running, it will simply be narrower. Static work continues visibly. |
+| Bench pool down | The open alert's own `impact` as the banner's second line — what is stopped, that no try is consumed, and **when the pool is usable again**. Functional column uniformly `▨ blocked`. **Audit** stays **enabled** and says the same window beneath itself: the request waits in the queue until a bench is usable. Lines on other platforms keep running. |
 | Assay running | The row shows `◴ running · 7/24`, the shell shows the strip, the tab title shows the clock, and both Activity and the subject's own page show the card. All of them come from `GET /assays/current` and none from a file: the runner writes a report when it has a verdict, so a run in progress has no record and must not be given a placeholder one. |
 | Subject parked | `⚠ parked ·3` with the date it is released. Not styled as an error. |
 | App removed from the store | The row stays, dimmed, with a `delisted` chip and a **delete** button in place of **audit**. It is out of the backlog, so nothing will re-audit it; its verdicts stand as a record. The board (`/public`) marks it too — an author whose app is gone should not be reading a live-looking verdict about it. |

@@ -382,7 +382,9 @@ event      -- append-only, authoritative, the in-app log
 
 alert      -- a deduplicated environment condition; one outage is ONE row
   key, state, title, detail, opened_at, last_seen_at, resolved_at
-  -- key ∈ bench.auth | bench.unreachable | agent.unavailable | browser.unavailable
+  -- key ∈ bench.auth | bench.unreachable | agent.auth | agent.unavailable
+  --     | browser.unavailable | github.auth
+  --     | bench.<target>.auth | bench.<target>.unreachable  (a target other than the default)
   -- state ∈ open | resolved
 
 -- DERIVED ---------------------------------------------------------------
@@ -621,7 +623,7 @@ file rather than a notification that was already sent.
 #### What is still missing against Newsdesk
 
 The three layers above are built (P2). Measured against `/d/workspace/sandbox/Newsdesk`, which the
-operator named as the model on 2026-08-19, three things are not:
+operator named as the model on 2026-08-19, two things are not:
 
 - **PWA identity, and it is the load-bearing one.** Newsdesk ships a `manifest.webmanifest` and
   icons *and* gives them an anonymous route through the AppShield sidecar — ordered Caddy `handle`
@@ -636,9 +638,6 @@ operator named as the model on 2026-08-19, three things are not:
   nothing to remedy, and a button there teaches people to ignore the button where it counts.
   Touchstone's candidates are `BENCH_AUTH_FAILED`, `NOTIFY_FAILED`, `PUSH_UNCONFIGURED` and, once
   the runner exists, `AGENT_*`.
-- **Deep-linked pushes.** Newsdesk's notifications say how many of their kind are waiting and link
-  to the one that fired. Touchstone's push targets are already the right narrow set; they need to
-  land on the subject rather than the app root.
 
 ### 5.8 Requirements are recorded as they are settled
 
@@ -690,9 +689,9 @@ recorded rather than smoothed away.
 
 ### 5.7 The protocol lives here now
 
-`data/protocols/*.md`, one file per document, frontmatter carrying `id`, `name`, `version`,
-`kind` and `requires_bench`. `GET /protocols`, `PUT /protocols/:id`, and a screen that edits
-them.
+`data/protocols/*.md`, one file per document, frontmatter carrying `id`, `name`, `kind`, `order`,
+`requires`, `targets`, `executor`, `scores`, `policy`, `report_headings` and `requirements`.
+`GET /protocols`, `PUT /protocols/:id`, and a screen that edits them.
 
 Three properties that are not incidental:
 
@@ -713,9 +712,9 @@ Three properties that are not incidental:
   the compose was rewritten since the verdict; `older standard` says the rubric was. They are
   never merged into one warning, because to an app author the difference is between "wait for
   us" and "that was you", and a row may honestly carry both.
-- **`requires_bench` is where genericity starts.** "Static" and "functional" are currently an
-  axis hardcoded through the whole system; expressed as a property of a protocol it is one
-  step from being a property of a *requirement*, which is what the generic model needs.
+- **`requires` is where genericity starts.** The runner does not know that "functional" means
+  "needs a demo instance": it reads the capabilities a protocol declares (`bench`, `browser`),
+  so what a section needs is a property of its file rather than an axis hardcoded in the runner.
 
 The exported copies carried `imported_from: docmost:<slug>` until 2026-08-20; nothing read it,
 the Protocol screen showed it, and it outlived the wiki. `ProtocolStore` still parses the field

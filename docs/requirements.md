@@ -26,7 +26,7 @@ surprise.
 | --- | --- | --- |
 | **R1** | No endpoint anywhere points at yunderalabs | ◑ five code sites, one of them the shipped default |
 | **R2** | The protocol lives inside Touchstone as editable markdown | ✅ done 2026-08-19 |
-| **R3** | Nothing anywhere depends on Docmost; plain `.md` files instead | ◑ one fallback branch remains |
+| **R3** | Nothing anywhere depends on Docmost; plain `.md` files instead | ✅ done 2026-08-28 |
 | **R4** | Reports are markdown files in a folder, and the app says where | ◑ true on disk, invisible in the UI |
 | **R5** | The agent (LLM MCP) is configurable from inside the app | ◑ configurable, but only by editing YAML |
 | **R6** | The browser MCP sidecar is configurable from inside the app | ◑ same |
@@ -177,23 +177,25 @@ listed at `GET /api/v1/protocols`, edited through `PUT /api/v1/protocols/:id` wi
 version bump, and exposed in the UI at `/protocol`. An edit takes effect on the next audit, not the
 next boot, and a slow wiki can no longer error a run.
 
-**Remaining under this heading: nothing.** R3 covers the one code path that still knows the slugs.
+**Remaining under this heading: nothing.** R3 covered the one code path that still knew the slugs.
 
 ---
 
-## 5. R3 — Docmost is gone everywhere, plain `.md` instead ◑
+## 5. R3 — Docmost is gone everywhere, plain `.md` instead ✅
 
 > *"I want to remove all the dependencies to docmost and use basic md files instead"* ·
 > *"you may proceed to my insight implementation"*
 
-Most of this is done: the importer, `adopt.ts`, `parseRollup`, the `docmost:` config block and the
+All of this is done: the importer, `adopt.ts`, `parseRollup`, the `docmost:` config block and the
 `yarn sync` CLI are deleted; reports are local markdown; nothing reads or writes a wiki.
 
-**What remains is one branch.** `runner/prompt.ts` keeps a no-inline-protocol path that instructs the
-agent to `mcp__beacon__call` → `docmost-mcp__get_page` for slugs `In2NAGjv0h` and `LPwfKYUVig`
-(lines 100 and 106). It exists for a good historical reason — with no protocol supplied the prompt is
-byte-identical to the live n8n node, which is what kept the port diffable while both systems ran —
-and it is dead in practice, because `index.ts` always constructs a `ProtocolStore`.
+**What remained was one branch, deleted 2026-08-28 (§18.5).** `runner/prompt.ts` kept a
+no-inline-protocol path that instructed the agent to `mcp__beacon__call` → `docmost-mcp__get_page`
+for slugs `In2NAGjv0h` and `LPwfKYUVig`. It existed for a good historical reason — with no protocol
+supplied the prompt was byte-identical to the live n8n node, which is what kept the port diffable
+while both systems ran — and it was dead in practice, because `index.ts` always constructs a
+`ProtocolStore`. The `protocolsInline` conditional survives, guarding only the fence around the
+rubric; the runner refuses a run with no protocol before the prompt is built.
 
 **Requirement:** delete the branch and the `protocolsInline` conditional with it. The prompt builder
 takes the protocol as a required input and fails loudly if it is missing, rather than silently
@@ -434,8 +436,7 @@ the report built from it would be headings with nothing underneath.
 Nothing here blocks the n8n switch-off, and the switch-off does not block any of it. Suggested
 order, cheapest and most-enabling first:
 
-1. **R3** — delete the Docmost branch (after the shadow diff is read). Small, and it closes R1's
-   largest item.
+1. ~~**R3** — delete the Docmost branch.~~ **Done 2026-08-28.**
 2. **R1** — the remaining yunderalabs references. Small.
 3. **R4** — say where the reports are. Small, pure UI.
 4. **R5/R6** — the settings page. Medium, and it is the store R8's `get_config`/`set_config` need.
@@ -969,9 +970,9 @@ Four rules hold it together.
    not be able to disarm the loop.
 4. **Every change is a row in the log** — `CONTROL_CHANGED`, naming the key, both values and
    the `by` that made it. `scheduler.armed` is the one exception to the write path: the
-   scheduler has persisted that switch in `state/schedule.json` since the Automation page's
-   button existed, so this layer drives it and lets the scheduler keep it, and does not log a
-   second row on top of `SCHEDULER_ARMED`.
+   scheduler writes that switch into `config.yaml` itself (it kept it in `state/schedule.json`
+   until 2026-10-27), so this layer drives the scheduler, and does not log a second row on top
+   of `SCHEDULER_ARMED`.
 
 ### 16.4 The surfaces
 
@@ -991,9 +992,10 @@ Four rules hold it together.
   the `browsers:` list are read at construction, so putting them on this list would be exactly
   the lie the settings page refuses to tell. R5/R6 needs the Runner to re-read them per call —
   the mechanism to expose them afterwards now exists.
-- **No control writes `config.yaml`.** An override sits beside it, and the file stays the thing
-  a person edits and a fresh install boots into. Two writers for one value is how they come to
-  disagree.
+- ~~**No control writes `config.yaml`.** An override sits beside it, and the file stays the thing
+  a person edits and a fresh install boots into.~~ **Reversed 2026-10-27:** every control is
+  written into `config.yaml` (§16.3 rule 1), because an override that beat the file was itself
+  how the two came to disagree.
 - **No per-control permissions.** There is one authenticated audience (UX §5), and the two
   safety switches are as reachable as the cadence. What separates them from the read surface
   is the `writes` mark that `read_only` filters on, not a role.

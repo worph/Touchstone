@@ -504,11 +504,11 @@ Three switches, independent of each other (D15):
 | --- | --- | --- | --- |
 | `workshop.delivery` (+ `push_branch`) | `pr` \| `push` | how an approved change lands | `config.yaml` only, restart |
 | `workshop.auto_submit` | off \| on | whether a person approves each submission | control, operator-only |
-| `workshop.armed` | off \| on | whether the workshop starts work by itself | Workshop page, `state/workshop.json` |
+| `workshop.armed` | off \| on | whether the workshop starts work by itself | Workshop page, `config.yaml` |
 
 - **`workshop.armed: false`** is a third safety switch with the same semantics as
   `scheduler.armed`: the tick still decides and logs what it *would* work on, and works nothing.
-  It is settable at runtime and persists as an override. Disarming leaves a session in flight
+  It is settable at runtime, which writes `config.yaml`. Disarming leaves a session in flight
   alone. As with the other two: **do not arm it without the operator's say-so.** Since
   2026-10-07 it **submits nothing**. A box whose workshop was armed is told so once
   (`WORKSHOP_SUBMIT_SPLIT`, remembered in `state/workshop.json`) instead of silently stopping.
