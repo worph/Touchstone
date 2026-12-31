@@ -45,6 +45,7 @@
     "vitest": "^4.1.12"
   },
   "resolutions": {
+    "@fastify/static/glob": "^15.0.14",
     "tinypool": "^2.1.2",
     "vitest/vite": "^8.4.1"
   }
